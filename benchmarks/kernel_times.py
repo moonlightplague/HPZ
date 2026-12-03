@@ -9,7 +9,7 @@ from statistics import median
 
 
 def summarize(db_path, raw_bytes):
-    with sqlite3.connect(f"file:{db_path.resolve().as_posix()}?mode=ro", uri=True) as database:
+    with sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True) as database:
         rows = database.execute("""
             SELECT StringIds.value, end - start
             FROM CUPTI_ACTIVITY_KIND_KERNEL JOIN StringIds ON StringIds.id = shortName

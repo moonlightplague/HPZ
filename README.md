@@ -102,6 +102,32 @@ Velocity slices use the same layout as HIGH. The FAST tile kernel quantizes,
 sorts, encodes positions, and plans the K velocity slices before stream
 compaction.
 
+### Optional token entropy coding
+
+```sh
+build/hpz -x -i path/to/hacc-snapshot -o particles.hpz -m rel -e 0.001 --entropy token
+build/hpz -d -i particles.hpz -o decoded -v path/to/hacc-snapshot --stats verification.json
+```
+
+Golomb coding is the default. Token mode tries canonical Huffman coding on
+HIGH position streams and K velocity gaps. The encoder keeps the smaller
+representation per stream after counting table bytes and padding. Gap tables
+are conditioned on segment length. The decoder reads both representations
+from the file metadata.
+
+In v1, chunk flag bit 1 at byte offset 19 enables a token stream mask at byte
+offset 125. Bits 0, 1, and 5 select cell deltas, run counts, and velocity gaps.
+A token stream stores 252 one-byte canonical code lengths per table in its
+code region. Position streams use one table. Gap streams use nine tables,
+indexed by the segment-length bit count capped at ten, minus two. Payload
+symbols store the Huffman token followed by the remaining low bits, and each
+slice ends at a 32-bit word boundary.
+
+At per-field relative bound `1e-3`, token coding raised full-snapshot HACC
+compression from **16.53× to 17.21×** with every value within bounds. See the
+[M5 benchmark and science report](benchmarks/README.md) for speed, PSNR, and
+power-spectrum results.
+
 ## HACC regression checks
 
 Run the following against the SDRBench HACC medium snapshot to check the v1

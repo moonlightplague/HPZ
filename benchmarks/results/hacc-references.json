@@ -1,0 +1,69 @@
+{
+  "dataset": "APZ/data/EXASKY-HACC-data-medium-size",
+  "particles": 280953867,
+  "observations": [
+    {
+      "codec": "LCP",
+      "mode": "positions",
+      "bound_mode": "abs",
+      "epsilon": 0.25,
+      "payload_or_package_ratio": 215.81692109655302,
+      "values_over_bound": 0,
+      "archive": "research/hacc_xyz_results.json"
+    },
+    {
+      "codec": "XnYZip",
+      "mode": "positions",
+      "bound_mode": "abs",
+      "epsilon": 0.25,
+      "payload_or_package_ratio": 232.23790273750947,
+      "values_over_bound": 760,
+      "archive": "research/hacc_xyz_results.json"
+    },
+    {
+      "codec": "GPZ",
+      "mode": "positions",
+      "bound_mode": "abs",
+      "epsilon": 0.25,
+      "payload_or_package_ratio": 50.42662370625946,
+      "values_over_bound": 10,
+      "archive": "research/hacc_xyz_results.json"
+    },
+    {
+      "codec": "LCP",
+      "mode": "positions",
+      "bound_mode": "abs",
+      "epsilon": 0.025,
+      "payload_or_package_ratio": 17.919000630791803,
+      "values_over_bound": 0,
+      "archive": "research/hacc_xyz_results.json"
+    },
+    {
+      "codec": "XnYZip",
+      "mode": "positions",
+      "bound_mode": "abs",
+      "epsilon": 0.025,
+      "payload_or_package_ratio": 18.753581838105184,
+      "values_over_bound": 54554,
+      "archive": "research/hacc_xyz_results.json"
+    },
+    {
+      "codec": "GPZ",
+      "mode": "positions",
+      "bound_mode": "abs",
+      "epsilon": 0.025,
+      "payload_or_package_ratio": 8.598978718399572,
+      "values_over_bound": 406473,
+      "archive": "research/hacc_xyz_results.json"
+    },
+    {
+      "codec": "APZ XnYZip/SZo strict",
+      "mode": "six fields",
+      "bound_mode": "rel",
+      "epsilon": 0.001,
+      "payload_or_package_ratio": 15.525410956654929,
+      "values_over_bound": 0,
+      "archive": "APZ/experiments/hacc_linf_bound.md"
+    }
+  ]
+}

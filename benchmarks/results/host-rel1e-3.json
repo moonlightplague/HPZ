@@ -1,0 +1,83 @@
+{
+  "dataset": "EXASKY-HACC-data-medium-size",
+  "epsilon": 0.001,
+  "gpu": "NVIDIA GeForce RTX 5090 (shared)",
+  "entropy": {
+    "golomb": {
+      "particles": 100663296,
+      "raw_bytes": 2415919104,
+      "location": "host",
+      "streams": 3,
+      "timing": "host_end_to_end",
+      "samples": [
+        {
+          "compress_ms": 2129.54,
+          "decompress_ms": 1693.03,
+          "compressed_bytes": 178729627
+        },
+        {
+          "compress_ms": 2166.72,
+          "decompress_ms": 1691.44,
+          "compressed_bytes": 178729627
+        },
+        {
+          "compress_ms": 2051.85,
+          "decompress_ms": 1650.34,
+          "compressed_bytes": 178729627
+        },
+        {
+          "compress_ms": 2123.53,
+          "decompress_ms": 1681.54,
+          "compressed_bytes": 178729627
+        },
+        {
+          "compress_ms": 2006.13,
+          "decompress_ms": 1713.76,
+          "compressed_bytes": 178729627
+        }
+      ],
+      "median_gb_s": {
+        "compress": 1.1376901216370852,
+        "decompress": 1.428320900534456
+      }
+    },
+    "token": {
+      "particles": 100663296,
+      "raw_bytes": 2415919104,
+      "location": "host",
+      "streams": 3,
+      "timing": "host_end_to_end",
+      "samples": [
+        {
+          "compress_ms": 1959.64,
+          "decompress_ms": 1564.32,
+          "compressed_bytes": 172790472
+        },
+        {
+          "compress_ms": 2109.32,
+          "decompress_ms": 1791.75,
+          "compressed_bytes": 172790472
+        },
+        {
+          "compress_ms": 2139.71,
+          "decompress_ms": 1717.4,
+          "compressed_bytes": 172790472
+        },
+        {
+          "compress_ms": 2188.92,
+          "decompress_ms": 1757.64,
+          "compressed_bytes": 172790472
+        },
+        {
+          "compress_ms": 2170.2,
+          "decompress_ms": 1721.72,
+          "compressed_bytes": 172790472
+        }
+      ],
+      "median_gb_s": {
+        "compress": 1.129087167887237,
+        "decompress": 1.403200929303255
+      }
+    }
+  }
+}
