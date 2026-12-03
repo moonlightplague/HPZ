@@ -84,6 +84,7 @@ def mass_function(original, decoded, volume, bins):
     return [
         {
             "mass_lower": float(edges[i]), "mass_upper": float(edges[i + 1]),
+            "original_count": int(original_count[i]), "decoded_count": int(decoded_count[i]),
             "original_dndlog10m": float(original_count[i] / normalizer[i]),
             "decoded_dndlog10m": float(decoded_count[i] / normalizer[i]),
             "ratio": float(decoded_count[i] / original_count[i]) if original_count[i] else None,

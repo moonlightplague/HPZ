@@ -28,3 +28,5 @@
   reference codec results, and power-spectrum measurements.
 - Add a cuSZp2 HACC baseline runner and record compression ratios, strict
   per-field error checks, and CUDA-event samples for both encoding modes.
+- Export native HyperMillennium snapshots as six ID-free float32 fields and
+  generate periodic friends-of-friends halo mass catalogs for science checks.
