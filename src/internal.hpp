@@ -47,6 +47,7 @@ struct Exception {
 struct Chunk {
     uint32_t n{}, runs{}, segments{};
     Scheme scheme = Scheme::Position;
+    bool sliced_velocities{};
     PositionParams position;
     VelocityParams velocity;
     Stream cells, counts;

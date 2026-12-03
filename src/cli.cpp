@@ -26,8 +26,8 @@ constexpr const char *field_names[] = {"xx.f32", "yy.f32", "zz.f32", "vx.f32", "
 
 void usage(std::ostream &out) {
     out << "hpz -x -i INPUT -o FILE [-m abs|rel|rel-min] [-e BOUND] [-E VELOCITY_BOUND]\n"
-           "       [--pos-only] [--chunk PARTICLES] [--domain LO,HI,LO,HI,LO,HI] [--device N]\n"
-           "hpz -d -i FILE -o DIRECTORY [-v ORIGINAL] [--device N]\n"
+           "       [--pos-only] [--chunk PARTICLES] [--domain LO,HI,LO,HI,LO,HI] [--device N] [--streams N]\n"
+           "hpz -d -i FILE -o DIRECTORY [-v ORIGINAL] [--device N] [--streams N]\n"
            "Input is a directory of float32 fields or an interleaved float32 file.\n"
            "Interleaved records contain XYZ VX VY VZ, or XYZ with --pos-only.\n";
 }
@@ -144,6 +144,8 @@ Command parse(int argc, char **argv) {
             command.output = value();
         else if (arg == "--device")
             command.options.device = integer(value(), INT32_MAX);
+        else if (arg == "--streams")
+            command.options.streams = integer(value(), INT32_MAX);
         else if (arg == "-v")
             command.original = value();
         else if (arg == "--pos-only") {
@@ -263,10 +265,10 @@ void decompress_particles(const Command &command) {
         out[axis] = columns[axis].data();
     }
     if (command.original.empty()) {
-        hpz::decompress(file.bytes(), file.size(), out, false);
+        hpz::decompress(file.bytes(), file.size(), out, false, command.options.streams);
     } else {
         const ParticleInput original(command.original, info.positions_only);
-        hpz::decompress_verified(file.bytes(), file.size(), original.view(), out);
+        hpz::decompress_verified(file.bytes(), file.size(), original.view(), out, command.options.streams);
     }
     fs::create_directories(command.output);
     for (int axis = 0; axis < channels; ++axis)

@@ -1,4 +1,4 @@
-"""Check HPZ chunks against the v1 hashes and prototype streams."""
+"""Check HPZ v1 chunk and stream hashes on the HACC prefixes."""
 
 import argparse
 import hashlib
@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 
-# (particles, mode, bound, v1 chunk SHA-256, prototype streams + run totals SHA-256)
+# (particles, mode, bound, v1 chunk SHA-256, streams + run totals SHA-256)
 POSITION_GOLDEN = (
     (1_000_000, "abs", "0.25",
      "aee2ba09767bfb7177149510edaf60c853c924c0e39f90d79f1f9bb10d0e99fd",
@@ -44,20 +44,20 @@ POSITION_GOLDEN = (
 
 SIX_FIELD_GOLDEN = (
     (1_000_000, "rel", "0.01",
-     "6232c4766670bd3e88bc554a8028041df33bb609c8307fcfb7ff017cc8916104",
-     "2df69f675a89bd612d06e9b32e7390f8d7f891355a6be0943fffcfe02e9c499d"),
+     "997f4bb49a35e1dddc260f5e78310633fa88beb21e24e981107d5f32b98620d5",
+     "a7c40ca9d1182df86eb9851133c175c7ab0282b8c833e916fc116bc4a9361d43"),
     (1_000_000, "rel", "0.001",
-     "b52a4b72ebee7626f539747b55e6e061eec7fdf73ac86dd0e03a1bd3ecb51e0b",
-     "cf49e105cf75a7442103804e1adb11c97aeb7535ecf2bc04b1983fb40fedb599"),
+     "0419531c2be66a9040af72436409ac4fde68d6e9eac5415846b6cba11ae7d902",
+     "475fc17d845b86479af402b8077a9f02bf69a2070da73c12d4368f9946dc5b61"),
     (1_000_000, "rel", "0.0001",
      "11ba8a356299084e5565b35785a67d5f1565124d4b003f649eacf1cd862d5828",
      "5434c6ab528e41f2bb66b3053520d2b0b807ca8a576eca922ce94a75b5023b84"),
     (4_000_000, "rel", "0.01",
-     "5ef619e1cad29157fecd3aaeae6131e53d8bd476131e61a7bab3fa601da309b7",
-     "e7943453338cee4b7b280778329ad63d1dee4c99b6563f89e31f56d7b15aa592"),
+     "d852fded042283f05545ba25178ab6ba385377a838ee02fb50abbfcd8660b377",
+     "fa89441f21e30c5ed919e13ca5158e95740abd6ec1fd162b108d366c441e62cf"),
     (4_000_000, "rel", "0.001",
-     "aec8fe81527256e7cb413e6dc65192b35811e0b8172b6880f4151eb3bdc41b09",
-     "cc80450bb24d4cbd8cd2aae53bf6c4c74ed34467576fea0ae46bb23e7ec96b8b"),
+     "32878e66bf06a3236d20a6376bcc887727e9de1187e81b4248b5bfc60ad3bcbc",
+     "f9814e540dec02160a33b71efda9433c32be27cfc8dc1c9ccf21051d1dc2ff08"),
     (4_000_000, "rel", "0.0001",
      "dcd30c56ea1009be7ad339286f31d9572f67b637ba02389a5f80b3bae88deb43",
      "ba7042de068d589cfd7c2fc5692eaa1a896191c5a8c9716397576c0fa734296c"),
@@ -103,7 +103,9 @@ def check_golden(binary, source, device, six_fields):
                     raise ValueError("Unexpected HACC prefix directory")
                 chunk = encoded[offset:]
                 chunk_hash = hashlib.sha256(chunk).hexdigest()
-                streams = chunk[128 + chunk[124] * 22:]
+                # Sliced K streams add four code-byte lengths to the stream table.
+                extra = 16 if chunk[19] & 1 else 0
+                streams = chunk[128 + chunk[124] * 22 + extra:]
                 streams_hash = hashlib.sha256(streams).hexdigest()
                 case = f"{count:,} particles, {channels} fields, {mode} {bound}"
                 if chunk_hash != expected_chunk or streams_hash != expected_streams:

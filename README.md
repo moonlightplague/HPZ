@@ -52,9 +52,16 @@ bound are stored as lossless exceptions. The position grid supports up to 21
 bits per axis, and velocity coordinates use signed 16-bit integers.
 
 The default chunk size is 33,554,432 particles. `--chunk` accepts 1,048,576 to
-268,435,456. Chunks are processed serially with a shared grid. Set
-`--device N` to select the CUDA device. Velocities use Hilbert-key multisets
-when the composite key fits in 64 bits, with Lorenzo residuals for wider keys.
+268,435,456. Chunks share a global quantization grid and run on up to three CUDA
+streams by default. Multiple streams use pinned staging to overlap host
+transfers with GPU work. Set `--streams N` to change concurrency and
+`--device N` to select the GPU. HPZ retries with one stream if a parallel CUDA
+allocation fails.
+
+The K scheme uses Hilbert-key multisets when the composite key fits in 64 bits.
+Each particle superblock of up to 1,024 rows has separate slices for its first
+velocity residuals and its gaps. The L scheme uses Lorenzo residuals for wider
+keys. The reader also accepts the packed K streams written by M2.
 
 The C++ API is in [hpz.hpp](include/hpz/hpz.hpp). Set
 `Options::positions_only = true` to encode positions alone. The API accepts
@@ -62,13 +69,25 @@ host or device input and can decode into host or device arrays. Call `inspect`
 for the file's row and chunk counts, or `decompress_chunk` to read one chunk into
 host arrays. Allocate up to the compression chunk size per field for a single
 chunk output. `decompress_verified` verifies against the original fields and
-writes the decoded result to host arrays.
+writes the decoded result to host arrays. Set `Options::streams` for compression
+or pass the stream count to the decode overloads.
+
+### Sliced K records in HPZ v1
+
+Bit 0 at byte offset 19 in a chunk header identifies sliced K streams. Each of the
+four velocity stream headers carries a trailing little-endian `u32` giving the
+total number of code bytes. Their superblock count is `ceil(n / 1024)`.
+The decoder derives the code count of each slice from the position run-start
+flags. A partial warp encodes only the values present, and the payload is
+padded to a 32-bit word boundary. The position and L stream layouts retain
+their original v1 encoding.
 
 ## HACC regression checks
 
 Run the following against the SDRBench HACC medium snapshot to check the v1
-chunk hashes and the reference prototype's stream hashes for the first 1 million
-and 4 million particles.
+chunk and stream hashes for the first 1 million and 4 million particles.
+Position-only and L streams match the prototype, and the sliced K streams have
+their own fixtures.
 
 ```sh
 python3 tests/hacc_golden.py build/hpz path/to/EXASKY-HACC-data-medium-size --six-fields
@@ -79,11 +98,26 @@ for all six fields with the default chunk size at the following bounds.
 
 | Bound | Compression ratio |
 | --- | ---: |
-| Per-field relative 1e-3 | 16.66× |
-| Group-minimum relative 1e-3 | 12.39× |
+| Per-field relative 1e-3 | 16.53× |
+| Group-minimum relative 1e-3 | 12.33× |
 | Group-minimum relative 1e-4 | 5.42× |
 | Group-minimum relative 1e-5 | 3.48× |
 
 Positions-only compression at absolute bound 0.25 reached 204.08× with the
 default chunk size and 205.64× with 268,435,456-particle chunks. The ratios
 include file metadata.
+
+### CUDA kernel throughput
+
+Nsight Systems measured the first 33,554,432 HACC rows at per-field relative
+bound 1e-3 with device-resident input and output on a shared RTX 5090. The rates
+divide the raw six-field size by the median sum of GPU kernel times across five
+samples. Host processing and transfers add time to API calls.
+
+| Implementation | Compress | Decompress |
+| --- | ---: | ---: |
+| M2 packed K | 108.0 GB/s | 264.6 GB/s |
+| M3 sliced K | 125.9 GB/s | 477.8 GB/s |
+
+The idle-GPU acceptance run for 130 GB/s compression and 500 GB/s decompression
+is pending.

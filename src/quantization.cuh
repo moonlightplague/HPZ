@@ -18,18 +18,32 @@ struct Extent {
 
 class InputChunk {
 public:
-    InputChunk(const Fields &fields, uint64_t offset, uint32_t count, int channels)
-        : storage_(fields.on_device ? 0 : size_t(count) * channels) {
+    InputChunk(const Fields &fields, uint64_t offset, uint32_t count, int channels) {
         const float *input[] = {fields.x, fields.y, fields.z, fields.vx, fields.vy, fields.vz};
+        if (fields.on_device) {
+            for (int axis = 0; axis < channels; ++axis)
+                fields_.data[axis] = input[axis] + offset;
+            return;
+        }
+
+        const size_t bytes = size_t(count) * sizeof(float);
+        auto *device = static_cast<float *>(execution_stream->input_buffer(bytes * channels));
+        float *pinned = execution_stream->staged() ?
+            static_cast<float *>(execution_stream->input_staging(bytes * channels)) : nullptr;
         for (int axis = 0; axis < channels; ++axis) {
-            const float *source = input[axis] + offset;
-            if (fields.on_device) {
-                fields_.data[axis] = source;
+            const size_t begin = size_t(count) * axis;
+            fields_.data[axis] = device + begin;
+            if (pinned) {
+                std::memcpy(pinned + begin, input[axis] + offset, bytes);
             } else {
-                float *dest = storage_.get() + size_t(count) * axis;
-                cuda_check(cudaMemcpy(dest, source, size_t(count) * sizeof(float), cudaMemcpyHostToDevice));
-                fields_.data[axis] = dest;
+                cuda_check(cudaMemcpyAsync(device + begin, input[axis] + offset, bytes,
+                                           cudaMemcpyHostToDevice, cuda_stream()));
             }
+        }
+        if (pinned) {
+            cuda_check(cudaMemcpyAsync(device, pinned, bytes * channels,
+                                       cudaMemcpyHostToDevice, cuda_stream()));
+            execution_stream->input_copy_queued();
         }
     }
 
@@ -37,7 +51,6 @@ public:
 
 private:
     Channels<const float> fields_;
-    DeviceBuffer<float> storage_;
 };
 
 __device__ inline uint32_t ordered_bits(float value) {
@@ -52,27 +65,75 @@ inline float ordered_float(uint32_t ordered) {
     return value;
 }
 
-__global__ void range_kernel(Channels<const float> input, uint32_t n, int first, int channels,
-                             uint32_t *range) {
-    using Reduce = cub::BlockReduce<uint32_t, threads>;
+struct OrderedRange {
+    uint32_t lo = UINT32_MAX, hi = 0;
+};
+
+struct MergeRanges {
+    __device__ OrderedRange operator()(OrderedRange a, OrderedRange b) const {
+        return {min(a.lo, b.lo), max(a.hi, b.hi)};
+    }
+};
+
+__device__ inline OrderedRange include_value(OrderedRange range, float value) {
+    const uint32_t bits = ordered_bits(value);
+    return MergeRanges{}(range, {bits, bits});
+}
+
+template<int First, int Last, bool Aligned>
+__global__ void range_kernel(Channels<const float> input, uint32_t n, uint32_t *range) {
+    using Reduce = cub::BlockReduce<OrderedRange, threads>;
     __shared__ typename Reduce::TempStorage storage;
-    for (int axis = first; axis < channels; ++axis) {
-        uint32_t lo = UINT32_MAX;
-        uint32_t hi = 0;
-        for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x) {
-            const uint32_t ordered = ordered_bits(input.data[axis][i]);
-            lo = min(lo, ordered);
-            hi = max(hi, ordered);
+    OrderedRange local[Last - First]{};
+    const uint32_t start = blockIdx.x * blockDim.x + threadIdx.x;
+    const uint32_t stride = blockDim.x * gridDim.x;
+    if constexpr (Aligned) {
+        for (uint32_t i = start; i < n / 4; i += stride) {
+#pragma unroll
+            for (int axis = First; axis < Last; ++axis) {
+                const float4 data = reinterpret_cast<const float4 *>(input.data[axis])[i];
+                auto &extrema = local[axis - First];
+                extrema = include_value(extrema, data.x);
+                extrema = include_value(extrema, data.y);
+                extrema = include_value(extrema, data.z);
+                extrema = include_value(extrema, data.w);
+            }
         }
-        const uint32_t block_lo = Reduce(storage).Reduce(lo, cub::Min());
-        __syncthreads();
-        const uint32_t block_hi = Reduce(storage).Reduce(hi, cub::Max());
+        if (start < n % 4) {
+#pragma unroll
+            for (int axis = First; axis < Last; ++axis)
+                local[axis - First] = include_value(local[axis - First], input.data[axis][n / 4 * 4 + start]);
+        }
+    } else {
+        for (uint32_t i = start; i < n; i += stride) {
+#pragma unroll
+            for (int axis = First; axis < Last; ++axis)
+                local[axis - First] = include_value(local[axis - First], input.data[axis][i]);
+        }
+    }
+
+#pragma unroll
+    for (int axis = First; axis < Last; ++axis) {
+        const auto reduced = Reduce(storage).Reduce(local[axis - First], MergeRanges{});
         if (threadIdx.x == 0) {
-            atomicMin(range + 2 * axis, block_lo);
-            atomicMax(range + 2 * axis + 1, block_hi);
+            atomicMin(range + 2 * axis, reduced.lo);
+            atomicMax(range + 2 * axis + 1, reduced.hi);
         }
         __syncthreads();
     }
+}
+
+template<int First, int Last>
+void launch_range(Channels<const float> input, uint32_t n, uint32_t *range) {
+    bool aligned = true;
+    for (int axis = First; axis < Last; ++axis)
+        aligned &= (reinterpret_cast<uintptr_t>(input.data[axis]) % alignof(float4)) == 0;
+    if (aligned) {
+        range_kernel<First, Last, true><<<grid_size((n + 3) / 4), threads, 0, cuda_stream()>>>(input, n, range);
+    } else {
+        range_kernel<First, Last, false><<<grid_size(n), threads, 0, cuda_stream()>>>(input, n, range);
+    }
+    cuda_check(cudaGetLastError());
 }
 
 inline Extent measure_extent(const Fields &fields, uint32_t chunk_size, int first, int channels) {
@@ -86,8 +147,12 @@ inline Extent measure_extent(const Fields &fields, uint32_t chunk_size, int firs
     for (uint64_t offset = 0; offset < fields.n; offset += chunk_size) {
         const uint32_t n = std::min<uint64_t>(fields.n - offset, chunk_size);
         const InputChunk input(fields, offset, n, channels);
-        range_kernel<<<grid_size(n), threads>>>(input.view(), n, first, channels, device_range.get());
-        cuda_check(cudaGetLastError());
+        if (first == 3)
+            launch_range<3, 6>(input.view(), n, device_range.get());
+        else if (channels == 3)
+            launch_range<0, 3>(input.view(), n, device_range.get());
+        else
+            launch_range<0, 6>(input.view(), n, device_range.get());
     }
     device_range.download(range, 12);
     for (int axis = first; axis < channels; ++axis) {
@@ -201,7 +266,7 @@ __device__ inline float reconstruct_position(uint32_t cell, PositionParams param
 }
 
 __device__ inline bool position_within_bound(float value, uint32_t cell, PositionParams params, int axis) {
-    return fabs(double(value) - reconstruct_position(cell, params, axis)) <= params.bound[axis];
+    return within_float_bound(value, reconstruct_position(cell, params, axis), params.bound[axis]);
 }
 
 __device__ inline uint32_t quantize_position(float value, PositionParams params, int axis, bool &in_bound) {
@@ -274,12 +339,12 @@ template<class Key>
 uint32_t make_keys(Channels<const float> input, uint32_t n, Extent grid, PositionParams position,
                    VelocityParams velocity, Key *keys, uint8_t *exception_masks) {
     DeviceBuffer<uint32_t> status(1);
-    cuda_check(cudaMemset(status.get(), 0, sizeof(uint32_t)));
+    cuda_zero(status.get(), sizeof(uint32_t));
     if (velocity.bits)
-        quantize_kernel<Key, true><<<grid_size(n), threads>>>(input, n, grid, position, velocity,
+        quantize_kernel<Key, true><<<grid_size(n), threads, 0, cuda_stream()>>>(input, n, grid, position, velocity,
                                                               keys, exception_masks, status.get());
     else
-        quantize_kernel<Key, false><<<grid_size(n), threads>>>(input, n, grid, position, velocity,
+        quantize_kernel<Key, false><<<grid_size(n), threads, 0, cuda_stream()>>>(input, n, grid, position, velocity,
                                                                keys, exception_masks, status.get());
     cuda_check(cudaGetLastError());
     uint32_t result;
