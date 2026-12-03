@@ -1,8 +1,9 @@
 # HPZ
 
-HPZ is a GPU error-bounded compressor for HACC particle snapshots. HIGH mode
-compresses all six fields `x y z vx vy vz` or positions alone. Each chunk uses
-one global sort and emits rows in codec order.
+HPZ is a GPU error-bounded compressor for HACC particle snapshots. It compresses
+all six fields `x y z vx vy vz` or positions alone. HIGH mode sorts each chunk
+globally, and FAST mode sorts smaller tiles within each chunk. Both emit rows
+in codec order.
 
 ## Build
 
@@ -38,6 +39,15 @@ contains XYZ triples.
 ```sh
 build/hpz -x -i path/to/hacc-positions -o positions.hpz --pos-only -m abs -e 0.25
 build/hpz -d -i positions.hpz -o decoded-positions
+```
+
+Use `--fast` for throughput-oriented compression. The default tile size is 4096
+particles. Use `--tile 1024`, `--tile 2048`, or `--tile 4096` to adjust it.
+FAST decoding and `-v` verification use the stored tile order.
+
+```sh
+build/hpz -x -i path/to/hacc-positions -o fast.hpz --pos-only --fast -m abs -e 0.25
+build/hpz -d -i fast.hpz -o decoded-fast -v path/to/hacc-positions
 ```
 
 `-m abs` applies the bound to each axis. `-m rel` scales it by each axis's
@@ -82,6 +92,16 @@ flags. A partial warp encodes only the values present, and the payload is
 padded to a 32-bit word boundary. The position and L stream layouts retain
 their original v1 encoding.
 
+### FAST records in HPZ v1
+
+FAST sets mode byte 18 to 1 and stores the tile size at byte offset 20 in the
+chunk header. The two position stream headers each carry a trailing
+little-endian `u32` code-byte count. Each tile starts a position run superblock,
+and an additional `u16` run count per superblock follows the particle totals.
+Velocity slices use the same layout as HIGH. The FAST tile kernel quantizes,
+sorts, encodes positions, and plans the K velocity slices before stream
+compaction.
+
 ## HACC regression checks
 
 Run the following against the SDRBench HACC medium snapshot to check the v1
@@ -121,3 +141,21 @@ samples. Host processing and transfers add time to API calls.
 
 The idle-GPU acceptance run for 130 GB/s compression and 500 GB/s decompression
 is pending.
+
+### FAST validation
+
+On the full HACC medium snapshot, FAST with 4,096-particle tiles passed
+order-aware verification at all bounds below.
+
+| Fields and bound | Compression ratio |
+| --- | ---: |
+| Positions, absolute 0.25 | 120.54× |
+| Positions, absolute 0.25, supplied simulation box | 117.46× |
+| Positions, absolute 0.025 | 15.13× |
+| Six fields, per-field relative 1e-3 | 14.71× |
+| Six fields, per-field relative 1e-4 | 5.90× |
+
+At absolute bound 0.25, positions-only FAST reached **393.0 GB/s** with range
+measurement and **519.3 GB/s** with the supplied simulation box
+`0,64,0,256,0,256`. These are device-resident kernel rates from five
+Nsight Systems samples on the first 33,554,432 rows on a shared RTX 5090.

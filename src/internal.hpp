@@ -18,6 +18,10 @@ constexpr uint32_t superblocks(uint32_t count) {
     return (count + superblock - 1) / superblock;
 }
 
+constexpr bool supported_tile(uint32_t tile) {
+    return tile == 1024 || tile == 2048 || tile == 4096;
+}
+
 struct PositionParams {
     float lo[3]{}, step[3]{}, inv[3]{}, bound[3]{};
     uint32_t cmax[3]{};
@@ -46,6 +50,7 @@ struct Exception {
 
 struct Chunk {
     uint32_t n{}, runs{}, segments{};
+    uint32_t tile{};
     Scheme scheme = Scheme::Position;
     bool sliced_velocities{};
     PositionParams position;
@@ -54,6 +59,7 @@ struct Chunk {
     std::array<Stream, 3> residuals;
     Stream gaps;
     std::vector<uint32_t> totals;
+    std::vector<uint16_t> tile_runs;
     std::vector<Exception> exceptions;
 };
 
