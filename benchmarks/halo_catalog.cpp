@@ -110,10 +110,27 @@ std::vector<std::atomic<Index>> find_groups(const std::vector<Position> &positio
         next[i] = heads[cell].exchange(i, relaxed);
     }
 
+    // A cell containing one distinct position needs only one representative in distance checks.
+    std::vector<uint8_t> identical(cells);
+    #pragma omp parallel for schedule(dynamic, 1024)
+    for (size_t cell = 0; cell < cells; ++cell) {
+        const Index head = heads[cell].load(relaxed);
+        if (head == end)
+            continue;
+        Index i = next[head];
+        while (i != end && positions[i] == positions[head])
+            i = next[i];
+        if (i == end) {
+            identical[cell] = 1;
+            for (i = next[head]; i != end; i = next[i])
+                link(head, i, parents);
+        }
+    }
+
     const double radius2 = radius * radius;
     std::clog << "Linking " << positions.size() << " particles on a " << side << "^3 cell grid\n";
-    const auto compare = [&](Index left, Index right) {
-        for (; right != end; right = next[right])
+    const auto compare = [&](Index left, Index right, bool single) {
+        for (; right != end; right = single ? end : next[right])
             if (linked(positions[left], positions[right], box, radius2))
                 link(left, right, parents);
     };
@@ -122,8 +139,9 @@ std::vector<std::atomic<Index>> find_groups(const std::vector<Position> &positio
         const Index head = heads[cell].load(relaxed);
         if (head == end)
             continue;
-        for (Index i = head; i != end; i = next[i])
-            compare(i, next[i]);
+        if (!identical[cell])
+            for (Index i = head; i != end; i = next[i])
+                compare(i, next[i], false);
         if (side == 1)
             continue;
         const int x = cell / (size_t(side) * side), y = cell / side % side, z = cell % side;
@@ -134,8 +152,8 @@ std::vector<std::atomic<Index>> find_groups(const std::vector<Position> &positio
                     const auto neighbor = cell_id(periodic(x + dx), periodic(y + dy), periodic(z + dz));
                     const Index first = heads[neighbor].load(relaxed);
                     if (first != end)
-                        for (Index i = head; i != end; i = next[i])
-                            compare(i, first);
+                        for (Index i = head; i != end; i = identical[cell] ? end : next[i])
+                            compare(i, first, identical[neighbor]);
                 }
     }
     std::vector<std::atomic<Index>> counts(positions.size());

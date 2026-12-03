@@ -62,7 +62,7 @@ def export_fields(partitions, output, metadata):
                 for offset in range(0, count, 1 << 20):
                     block = values[offset:offset + (1 << 20)]
                     if axis < 3:
-                        if block.min() < 0 or block.max() >= box_int:
+                        if int(block.min()) < 0 or int(block.max()) >= box_int:
                             raise ValueError(f"Native positions are outside --box-int in {path}")
                         converted = np.multiply(block, scale, dtype=np.float64)
                         block = converted.astype("<f4")
