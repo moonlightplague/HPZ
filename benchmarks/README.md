@@ -47,6 +47,40 @@ axis-bound checks.
 | LCP | 215.82× | 0 | 17.92× | 0 |
 | XnYZip | 232.24× | 760 | 18.75× | 54,554 |
 
+## cuSZp2 baseline
+
+The [cuSZp2 report](results/hacc-cuszp2.json) covers the same eight bounds and
+all 280,953,867 HACC particles using plain and outlier encoding. Each run
+compresses the original, unsorted float32 fields separately. Ratios use the
+compressed payloads from the cuSZp CLI. The report includes the requested
+double-precision bound and the float32 bound passed to the codec, rounded down
+when needed. It checks each decoded row in double precision and counts values
+above the requested bound.
+
+| Bound | cuSZp2 plain | cuSZp2 outlier | Values over bound in each cuSZp2 mode | HPZ HIGH token |
+| --- | ---: | ---: | ---: | ---: |
+| Positions, abs 0.25 | 3.70× | 11.37× | 0 | 211.47× |
+| Positions, abs 0.025 | 2.66× | 5.98× | 127,627 | 18.33× |
+| Six fields, rel 1e-3 | 4.14× | 7.30× | 4,530 | 17.21× |
+| Six fields, rel 1e-4 | 2.89× | 4.31× | 130,847 | 6.10× |
+
+HPZ HIGH token ratios include file metadata. Every HPZ run passed strict
+verification.
+
+Build [cuSZp V2.0.1](https://github.com/szcompressor/cuSZp/releases/tag/cuSZp-V2.0.1)
+at commit `240240b2f8cc3984236c6cea1f18658ef535a81c` with its example CLI.
+For the RTX 5090, set `CMAKE_CUDA_ARCHITECTURES` to `120` in the cuSZp
+checkout and build with CUDA 12.8. With NumPy installed, run the suite from
+the HPZ checkout.
+
+```sh
+CUDA_VISIBLE_DEVICES=0 python3 benchmarks/cuszp2.py /path/to/cuszp/install/bin/cuSZp \
+  data/EXASKY-HACC-data-medium-size --output hacc-cuszp2.json
+```
+
+The CUDA-event samples come from cuSZp's resident CLI phases on a shared
+RTX 5090. Each field has one compression and one decompression sample.
+
 ## Resident throughput
 
 Build the optional in-memory runner.
@@ -110,6 +144,7 @@ python3 benchmarks/science.py data/EXASKY-HACC-data-medium-size decoded \
 To add the halo mass-function ratio, supply catalogs produced by the same halo
 finder with `--original-halos` and `--decoded-halos`. Each catalog must contain
 one mass per row in the same units. An identity case verified the ratio
-calculation. Actual halo catalogs for the HACC cut, the OuterRim/NewWorlds
-cuts, a HyperMillennium snapshot, and a cuSZp2 executable were unavailable in
-this workspace. The RTX 5090 measurements used shared GPUs.
+calculation. A paired halo comparison is pending. The native HyperMillennium
+HM1 snapshot and its original FoF catalog are available locally. The exact
+OuterRim and NewWorlds cuts remain unavailable. The RTX 5090 measurements
+used shared GPUs.

@@ -1,0 +1,1324 @@
+{
+  "codec": "cuSZp V2.0.1",
+  "dataset": "EXASKY-HACC-data-medium-size",
+  "particles": 280953867,
+  "cuda_visible_devices": "0",
+  "samples": [
+    {
+      "case": "abs-025",
+      "mode": "plain",
+      "bound": "abs",
+      "epsilon": 0.25,
+      "raw_bytes": 3371446404,
+      "compressed_bytes": 910353680,
+      "compression_ratio": 3.703446779058442,
+      "positions_ratio": 3.703446779058442,
+      "velocities_ratio": null,
+      "over_bound": 0,
+      "fields": {
+        "xx": {
+          "bound": 0.25,
+          "codec_bound": 0.25,
+          "compressed_bytes": 256364100,
+          "cuda_event_seconds": {
+            "compression": 0.0028210239407454596,
+            "decompression": 0.009773471848521254
+          },
+          "max_error": 0.25,
+          "over_bound": 0,
+          "mse": 0.020823598627743155,
+          "psnr_db": 52.93804111985757
+        },
+        "yy": {
+          "bound": 0.25,
+          "codec_bound": 0.25,
+          "compressed_bytes": 325896788,
+          "cuda_event_seconds": {
+            "compression": 0.003071135999641529,
+            "decompression": 0.001770048023445926
+          },
+          "max_error": 0.25,
+          "over_bound": 0,
+          "mse": 0.020840741213825772,
+          "psnr_db": 64.97566717998266
+        },
+        "zz": {
+          "bound": 0.25,
+          "codec_bound": 0.25,
+          "compressed_bytes": 328092792,
+          "cuda_event_seconds": {
+            "compression": 0.0030566399069559386,
+            "decompression": 0.004852672096723742
+          },
+          "max_error": 0.25,
+          "over_bound": 0,
+          "mse": 0.020846812591908705,
+          "psnr_db": 64.97440216643454
+        }
+      }
+    },
+    {
+      "case": "abs-025",
+      "mode": "outlier",
+      "bound": "abs",
+      "epsilon": 0.25,
+      "raw_bytes": 3371446404,
+      "compressed_bytes": 296396606,
+      "compression_ratio": 11.374780735512202,
+      "positions_ratio": 11.374780735512202,
+      "velocities_ratio": null,
+      "over_bound": 0,
+      "fields": {
+        "xx": {
+          "bound": 0.25,
+          "codec_bound": 0.25,
+          "compressed_bytes": 90092025,
+          "cuda_event_seconds": {
+            "compression": 0.0031251199200004612,
+            "decompression": 0.006473536011746015
+          },
+          "max_error": 0.25,
+          "over_bound": 0,
+          "mse": 0.020823598627743155,
+          "psnr_db": 52.93804111985757
+        },
+        "yy": {
+          "bound": 0.25,
+          "codec_bound": 0.25,
+          "compressed_bytes": 100265553,
+          "cuda_event_seconds": {
+            "compression": 0.003216255902495562,
+            "decompression": 0.010193407999989862
+          },
+          "max_error": 0.25,
+          "over_bound": 0,
+          "mse": 0.020840741213825772,
+          "psnr_db": 64.97566717998266
+        },
+        "zz": {
+          "bound": 0.25,
+          "codec_bound": 0.25,
+          "compressed_bytes": 106039028,
+          "cuda_event_seconds": {
+            "compression": 0.010211232178837494,
+            "decompression": 0.0029600000372616716
+          },
+          "max_error": 0.25,
+          "over_bound": 0,
+          "mse": 0.020846812591908705,
+          "psnr_db": 64.97440216643454
+        }
+      }
+    },
+    {
+      "case": "abs-0025",
+      "mode": "plain",
+      "bound": "abs",
+      "epsilon": 0.025,
+      "raw_bytes": 3371446404,
+      "compressed_bytes": 1265949904,
+      "compression_ratio": 2.6631752120263994,
+      "positions_ratio": 2.6631752120263994,
+      "velocities_ratio": null,
+      "over_bound": 127627,
+      "fields": {
+        "xx": {
+          "bound": 0.025,
+          "codec_bound": 0.02499999850988388,
+          "compressed_bytes": 374311080,
+          "cuda_event_seconds": {
+            "compression": 0.003287168030604052,
+            "decompression": 0.005881055842117396
+          },
+          "max_error": 0.025005340576171875,
+          "over_bound": 14265,
+          "mse": 0.000208331731830663,
+          "psnr_db": 72.93604472098363
+        },
+        "yy": {
+          "bound": 0.025,
+          "codec_bound": 0.02499999850988388,
+          "compressed_bytes": 445425176,
+          "cuda_event_seconds": {
+            "compression": 0.003472320082342394,
+            "decompression": 0.0019579839694504066
+          },
+          "max_error": 0.0250244140625,
+          "over_bound": 57621,
+          "mse": 0.00020832991814354965,
+          "psnr_db": 84.97728235636475
+        },
+        "zz": {
+          "bound": 0.025,
+          "codec_bound": 0.02499999850988388,
+          "compressed_bytes": 446213648,
+          "cuda_event_seconds": {
+            "compression": 0.0034449920599667738,
+            "decompression": 0.0022125759139620827
+          },
+          "max_error": 0.0250244140625,
+          "over_bound": 55741,
+          "mse": 0.00020832237272270452,
+          "psnr_db": 84.97743965465443
+        }
+      }
+    },
+    {
+      "case": "abs-0025",
+      "mode": "outlier",
+      "bound": "abs",
+      "epsilon": 0.025,
+      "raw_bytes": 3371446404,
+      "compressed_bytes": 563944028,
+      "compression_ratio": 5.978335147827827,
+      "positions_ratio": 5.978335147827827,
+      "velocities_ratio": null,
+      "over_bound": 127627,
+      "fields": {
+        "xx": {
+          "bound": 0.025,
+          "codec_bound": 0.02499999850988388,
+          "compressed_bytes": 178986029,
+          "cuda_event_seconds": {
+            "compression": 0.0031753599664618927,
+            "decompression": 0.0042417278318994354
+          },
+          "max_error": 0.025005340576171875,
+          "over_bound": 14265,
+          "mse": 0.000208331731830663,
+          "psnr_db": 72.93604472098363
+        },
+        "yy": {
+          "bound": 0.025,
+          "codec_bound": 0.02499999850988388,
+          "compressed_bytes": 187741308,
+          "cuda_event_seconds": {
+            "compression": 0.0033805439469367614,
+            "decompression": 0.007994239814045827
+          },
+          "max_error": 0.0250244140625,
+          "over_bound": 57621,
+          "mse": 0.00020832991814354965,
+          "psnr_db": 84.97728235636475
+        },
+        "zz": {
+          "bound": 0.025,
+          "codec_bound": 0.02499999850988388,
+          "compressed_bytes": 197216691,
+          "cuda_event_seconds": {
+            "compression": 0.0046522240729259335,
+            "decompression": 0.009764224018740737
+          },
+          "max_error": 0.0250244140625,
+          "over_bound": 55741,
+          "mse": 0.00020832237272270452,
+          "psnr_db": 84.97743965465443
+        }
+      }
+    },
+    {
+      "case": "rel-1e-2",
+      "mode": "plain",
+      "bound": "rel",
+      "epsilon": 0.01,
+      "raw_bytes": 6742892808,
+      "compressed_bytes": 977894736,
+      "compression_ratio": 6.895315579242467,
+      "positions_ratio": 5.262945173017199,
+      "velocities_ratio": 9.995570997776456,
+      "over_bound": 1202,
+      "fields": {
+        "xx": {
+          "bound": 0.6399999618530273,
+          "codec_bound": 0.6399999260902405,
+          "compressed_bytes": 212726452,
+          "cuda_event_seconds": {
+            "compression": 0.006245183953665514,
+            "decompression": 0.0015940159554313946
+          },
+          "max_error": 0.6400032043457031,
+          "over_bound": 350,
+          "mse": 0.13664305312340266,
+          "psnr_db": 44.76772338958688
+        },
+        "yy": {
+          "bound": 2.5599998474121093,
+          "codec_bound": 2.559999704360962,
+          "compressed_bytes": 213214276,
+          "cuda_event_seconds": {
+            "compression": 0.0027963840991542146,
+            "decompression": 0.0025304319849307785
+          },
+          "max_error": 2.5600128173828125,
+          "over_bound": 426,
+          "mse": 2.1785776454968935,
+          "psnr_db": 44.783068358515415
+        },
+        "zz": {
+          "bound": 2.5599998474121093,
+          "codec_bound": 2.559999704360962,
+          "compressed_bytes": 214659980,
+          "cuda_event_seconds": {
+            "compression": 0.0025579199811010087,
+            "decompression": 0.003119872092357369
+          },
+          "max_error": 2.5600128173828125,
+          "over_bound": 405,
+          "mse": 2.1850195542901627,
+          "psnr_db": 44.77024550917259
+        },
+        "vx": {
+          "bound": 69.08747802734375,
+          "codec_bound": 69.08747100830078,
+          "compressed_bytes": 112071996,
+          "cuda_event_seconds": {
+            "compression": 0.0021934719094741277,
+            "decompression": 0.007898528104570497
+          },
+          "max_error": 69.08747100830078,
+          "over_bound": 0,
+          "mse": 1588.986634156642,
+          "psnr_db": 44.776784348005144
+        },
+        "vy": {
+          "bound": 72.435625,
+          "codec_bound": 72.43562316894531,
+          "compressed_bytes": 111473708,
+          "cuda_event_seconds": {
+            "compression": 0.0043376960804899466,
+            "decompression": 0.002114336013408516
+          },
+          "max_error": 72.4356689453125,
+          "over_bound": 20,
+          "mse": 1746.3011894790225,
+          "psnr_db": 44.77785273614033
+        },
+        "vz": {
+          "bound": 72.6553662109375,
+          "codec_bound": 72.65536499023438,
+          "compressed_bytes": 113748324,
+          "cuda_event_seconds": {
+            "compression": 0.0067194561932735946,
+            "decompression": 0.003598592037246423
+          },
+          "max_error": 72.6553955078125,
+          "over_bound": 1,
+          "mse": 1758.554330741253,
+          "psnr_db": 44.773796018114666
+        }
+      }
+    },
+    {
+      "case": "rel-1e-2",
+      "mode": "outlier",
+      "bound": "rel",
+      "epsilon": 0.01,
+      "raw_bytes": 6742892808,
+      "compressed_bytes": 491287229,
+      "compression_ratio": 13.724950314147083,
+      "positions_ratio": 18.283023358087362,
+      "velocities_ratio": 10.986057007310027,
+      "over_bound": 1202,
+      "fields": {
+        "xx": {
+          "bound": 0.6399999618530273,
+          "codec_bound": 0.6399999260902405,
+          "compressed_bytes": 67045417,
+          "cuda_event_seconds": {
+            "compression": 0.0030154879114948907,
+            "decompression": 0.001679391978905388
+          },
+          "max_error": 0.6400032043457031,
+          "over_bound": 350,
+          "mse": 0.13664305312340266,
+          "psnr_db": 44.76772338958688
+        },
+        "yy": {
+          "bound": 2.5599998474121093,
+          "codec_bound": 2.559999704360962,
+          "compressed_bytes": 56483781,
+          "cuda_event_seconds": {
+            "compression": 0.002299808024324487,
+            "decompression": 0.002907295939668413
+          },
+          "max_error": 2.5600128173828125,
+          "over_bound": 426,
+          "mse": 2.1785776454968935,
+          "psnr_db": 44.783068358515415
+        },
+        "zz": {
+          "bound": 2.5599998474121093,
+          "codec_bound": 2.559999704360962,
+          "compressed_bytes": 60873914,
+          "cuda_event_seconds": {
+            "compression": 0.011279456157951227,
+            "decompression": 0.0017143679847893322
+          },
+          "max_error": 2.5600128173828125,
+          "over_bound": 405,
+          "mse": 2.1850195542901627,
+          "psnr_db": 44.77024550917259
+        },
+        "vx": {
+          "bound": 69.08747802734375,
+          "codec_bound": 69.08747100830078,
+          "compressed_bytes": 102649306,
+          "cuda_event_seconds": {
+            "compression": 0.0031878719295490546,
+            "decompression": 0.002273760078828293
+          },
+          "max_error": 69.08747100830078,
+          "over_bound": 0,
+          "mse": 1588.986634156642,
+          "psnr_db": 44.776784348005144
+        },
+        "vy": {
+          "bound": 72.435625,
+          "codec_bound": 72.43562316894531,
+          "compressed_bytes": 101485777,
+          "cuda_event_seconds": {
+            "compression": 0.003192800049296204,
+            "decompression": 0.0017519359592776849
+          },
+          "max_error": 72.4356689453125,
+          "over_bound": 20,
+          "mse": 1746.3011894790225,
+          "psnr_db": 44.77785273614033
+        },
+        "vz": {
+          "bound": 72.6553662109375,
+          "codec_bound": 72.65536499023438,
+          "compressed_bytes": 102749034,
+          "cuda_event_seconds": {
+            "compression": 0.0031764159170007047,
+            "decompression": 0.0022440319041590914
+          },
+          "max_error": 72.6553955078125,
+          "over_bound": 1,
+          "mse": 1758.554330741253,
+          "psnr_db": 44.773796018114666
+        }
+      }
+    },
+    {
+      "case": "rel-1e-3",
+      "mode": "plain",
+      "bound": "rel",
+      "epsilon": 0.001,
+      "raw_bytes": 6742892808,
+      "compressed_bytes": 1629059640,
+      "compression_ratio": 4.139131952222449,
+      "positions_ratio": 3.4500118400271607,
+      "velocities_ratio": 5.1722615916620205,
+      "over_bound": 4530,
+      "fields": {
+        "xx": {
+          "bound": 0.06399999618530273,
+          "codec_bound": 0.06399999558925629,
+          "compressed_bytes": 324818852,
+          "cuda_event_seconds": {
+            "compression": 0.0037509119467072044,
+            "decompression": 0.004323552125733064
+          },
+          "max_error": 0.06400299072265625,
+          "over_bound": 1164,
+          "mse": 0.001365575180016391,
+          "psnr_db": 64.77044281527853
+        },
+        "yy": {
+          "bound": 0.25599998474121094,
+          "codec_bound": 0.25599998235702515,
+          "compressed_bytes": 325144088,
+          "cuda_event_seconds": {
+            "compression": 0.0042750401570550425,
+            "decompression": 0.0060966401200849086
+          },
+          "max_error": 0.256011962890625,
+          "over_bound": 1110,
+          "mse": 0.021837250399145542,
+          "psnr_db": 64.7728192483986
+        },
+        "zz": {
+          "bound": 0.25599998474121094,
+          "codec_bound": 0.25599998235702515,
+          "compressed_bytes": 327264548,
+          "cuda_event_seconds": {
+            "compression": 0.0030521600228823015,
+            "decompression": 0.007077472226474616
+          },
+          "max_error": 0.256011962890625,
+          "over_bound": 1126,
+          "mse": 0.02185746748798652,
+          "psnr_db": 64.76880037784632
+        },
+        "vx": {
+          "bound": 6.908747802734375,
+          "codec_bound": 6.908747673034668,
+          "compressed_bytes": 216838564,
+          "cuda_event_seconds": {
+            "compression": 0.0027103679196569083,
+            "decompression": 0.003605727912305326
+          },
+          "max_error": 6.908935546875,
+          "over_bound": 547,
+          "mse": 15.910533139160071,
+          "psnr_db": 64.77113946456737
+        },
+        "vy": {
+          "bound": 7.2435625,
+          "codec_bound": 7.2435622215271,
+          "compressed_bytes": 216224212,
+          "cuda_event_seconds": {
+            "compression": 0.002677536011831485,
+            "decompression": 0.003106048108538058
+          },
+          "max_error": 7.24365234375,
+          "over_bound": 254,
+          "mse": 17.489209754008186,
+          "psnr_db": 64.77134237010924
+        },
+        "vz": {
+          "bound": 7.26553662109375,
+          "codec_bound": 7.265536308288574,
+          "compressed_bytes": 218769376,
+          "cuda_event_seconds": {
+            "compression": 0.003928096055947954,
+            "decompression": 0.0016637760405767271
+          },
+          "max_error": 7.265625,
+          "over_bound": 329,
+          "mse": 17.59557133647248,
+          "psnr_db": 64.77132019104259
+        }
+      }
+    },
+    {
+      "case": "rel-1e-3",
+      "mode": "outlier",
+      "bound": "rel",
+      "epsilon": 0.001,
+      "raw_bytes": 6742892808,
+      "compressed_bytes": 924140342,
+      "compression_ratio": 7.2963948239801,
+      "positions_ratio": 10.235456691403288,
+      "velocities_ratio": 5.668665074230975,
+      "over_bound": 4530,
+      "fields": {
+        "xx": {
+          "bound": 0.06399999618530273,
+          "codec_bound": 0.06399999558925629,
+          "compressed_bytes": 133267315,
+          "cuda_event_seconds": {
+            "compression": 0.007476511932529568,
+            "decompression": 0.005314559936479553
+          },
+          "max_error": 0.06400299072265625,
+          "over_bound": 1164,
+          "mse": 0.001365575180016391,
+          "psnr_db": 64.77044281527853
+        },
+        "yy": {
+          "bound": 0.25599998474121094,
+          "codec_bound": 0.25599998235702515,
+          "compressed_bytes": 94930450,
+          "cuda_event_seconds": {
+            "compression": 0.003080319884219113,
+            "decompression": 0.006652607912082525
+          },
+          "max_error": 0.256011962890625,
+          "over_bound": 1110,
+          "mse": 0.021837250399145542,
+          "psnr_db": 64.7728192483986
+        },
+        "zz": {
+          "bound": 0.25599998474121094,
+          "codec_bound": 0.25599998235702515,
+          "compressed_bytes": 101191192,
+          "cuda_event_seconds": {
+            "compression": 0.015829152129512986,
+            "decompression": 0.0104784955539584
+          },
+          "max_error": 0.256011962890625,
+          "over_bound": 1126,
+          "mse": 0.02185746748798652,
+          "psnr_db": 64.76880037784632
+        },
+        "vx": {
+          "bound": 6.908747802734375,
+          "codec_bound": 6.908747673034668,
+          "compressed_bytes": 198991728,
+          "cuda_event_seconds": {
+            "compression": 0.003232640026053791,
+            "decompression": 0.00197084796462885
+          },
+          "max_error": 6.908935546875,
+          "over_bound": 547,
+          "mse": 15.910533139160071,
+          "psnr_db": 64.77113946456737
+        },
+        "vy": {
+          "bound": 7.2435625,
+          "codec_bound": 7.2435622215271,
+          "compressed_bytes": 197357190,
+          "cuda_event_seconds": {
+            "compression": 0.003403136018254618,
+            "decompression": 0.0019944319725173666
+          },
+          "max_error": 7.24365234375,
+          "over_bound": 254,
+          "mse": 17.489209754008186,
+          "psnr_db": 64.77134237010924
+        },
+        "vz": {
+          "bound": 7.26553662109375,
+          "codec_bound": 7.265536308288574,
+          "compressed_bytes": 198402467,
+          "cuda_event_seconds": {
+            "compression": 0.0032521920200573947,
+            "decompression": 0.002007647991808335
+          },
+          "max_error": 7.265625,
+          "over_bound": 329,
+          "mse": 17.59557133647248,
+          "psnr_db": 64.77132019104259
+        }
+      }
+    },
+    {
+      "case": "rel-1e-4",
+      "mode": "plain",
+      "bound": "rel",
+      "epsilon": 0.0001,
+      "raw_bytes": 6742892808,
+      "compressed_bytes": 2329304568,
+      "compression_ratio": 2.8948094210752435,
+      "positions_ratio": 2.5308742698276,
+      "velocities_ratio": 3.3809896258899124,
+      "over_bound": 130847,
+      "fields": {
+        "xx": {
+          "bound": 0.006399999618530274,
+          "codec_bound": 0.006399999372661114,
+          "compressed_bytes": 443098348,
+          "cuda_event_seconds": {
+            "compression": 0.003526848072644339,
+            "decompression": 0.0029658238897015163
+          },
+          "max_error": 0.006404876708984375,
+          "over_bound": 39972,
+          "mse": 1.365261503616867e-05,
+          "psnr_db": 84.77144051631889
+        },
+        "yy": {
+          "bound": 0.025599998474121095,
+          "codec_bound": 0.025599997490644455,
+          "compressed_bytes": 444117388,
+          "cuda_event_seconds": {
+            "compression": 0.0033648960568102436,
+            "decompression": 0.0037114241071303823
+          },
+          "max_error": 0.0256195068359375,
+          "over_bound": 41976,
+          "mse": 0.00021847646022506262,
+          "psnr_db": 84.770752281407
+        },
+        "zz": {
+          "bound": 0.025599998474121095,
+          "codec_bound": 0.025599997490644455,
+          "compressed_bytes": 444911444,
+          "cuda_event_seconds": {
+            "compression": 0.007639647942452188,
+            "decompression": 0.011340992033332118
+          },
+          "max_error": 0.0256195068359375,
+          "over_bound": 40417,
+          "mse": 0.00021847209090358584,
+          "psnr_db": 84.77083913704263
+        },
+        "vx": {
+          "bound": 0.6908747802734375,
+          "codec_bound": 0.6908747553825378,
+          "compressed_bytes": 331934720,
+          "cuda_event_seconds": {
+            "compression": 0.0031179521089372757,
+            "decompression": 0.0035107519653216025
+          },
+          "max_error": 0.6910400390625,
+          "over_bound": 2787,
+          "mse": 0.15910411162586108,
+          "psnr_db": 84.77117275946428
+        },
+        "vy": {
+          "bound": 0.72435625,
+          "codec_bound": 0.7243562340736389,
+          "compressed_bytes": 331335816,
+          "cuda_event_seconds": {
+            "compression": 0.0029960958986441836,
+            "decompression": 0.0018346240523667509
+          },
+          "max_error": 0.7244873046875,
+          "over_bound": 2921,
+          "mse": 0.17490078598097777,
+          "psnr_db": 84.77112662289905
+        },
+        "vz": {
+          "bound": 0.726553662109375,
+          "codec_bound": 0.7265536189079285,
+          "compressed_bytes": 333906852,
+          "cuda_event_seconds": {
+            "compression": 0.0030463039917815213,
+            "decompression": 0.004298495768301098
+          },
+          "max_error": 0.7265625,
+          "over_bound": 2774,
+          "mse": 0.17596284753103797,
+          "psnr_db": 84.77114410887998
+        }
+      }
+    },
+    {
+      "case": "rel-1e-4",
+      "mode": "outlier",
+      "bound": "rel",
+      "epsilon": 0.0001,
+      "raw_bytes": 6742892808,
+      "compressed_bytes": 1565104979,
+      "compression_ratio": 4.308268709430768,
+      "positions_ratio": 5.380027149598049,
+      "velocities_ratio": 3.5925872461214814,
+      "over_bound": 130847,
+      "fields": {
+        "xx": {
+          "bound": 0.006399999618530274,
+          "codec_bound": 0.006399999372661114,
+          "compressed_bytes": 244785967,
+          "cuda_event_seconds": {
+            "compression": 0.0032911040809794215,
+            "decompression": 0.0037047679425966165
+          },
+          "max_error": 0.006404876708984375,
+          "over_bound": 39972,
+          "mse": 1.365261503616867e-05,
+          "psnr_db": 84.77144051631889
+        },
+        "yy": {
+          "bound": 0.025599998474121095,
+          "codec_bound": 0.025599997490644455,
+          "compressed_bytes": 186157211,
+          "cuda_event_seconds": {
+            "compression": 0.0032391040310449635,
+            "decompression": 0.0017810879936084507
+          },
+          "max_error": 0.0256195068359375,
+          "over_bound": 41976,
+          "mse": 0.00021847646022506262,
+          "psnr_db": 84.770752281407
+        },
+        "zz": {
+          "bound": 0.025599998474121095,
+          "codec_bound": 0.025599997490644455,
+          "compressed_bytes": 195716560,
+          "cuda_event_seconds": {
+            "compression": 0.0033281281038807812,
+            "decompression": 0.0018780159942374114
+          },
+          "max_error": 0.0256195068359375,
+          "over_bound": 40417,
+          "mse": 0.00021847209090358584,
+          "psnr_db": 84.77083913704263
+        },
+        "vx": {
+          "bound": 0.6908747802734375,
+          "codec_bound": 0.6908747553825378,
+          "compressed_bytes": 313457372,
+          "cuda_event_seconds": {
+            "compression": 0.0035080640372454116,
+            "decompression": 0.006280543800861933
+          },
+          "max_error": 0.6910400390625,
+          "over_bound": 2787,
+          "mse": 0.15910411162586108,
+          "psnr_db": 84.77117275946428
+        },
+        "vy": {
+          "bound": 0.72435625,
+          "codec_bound": 0.7243562340736389,
+          "compressed_bytes": 311789556,
+          "cuda_event_seconds": {
+            "compression": 0.0035963520960513766,
+            "decompression": 0.005052991878843783
+          },
+          "max_error": 0.7244873046875,
+          "over_bound": 2921,
+          "mse": 0.17490078598097777,
+          "psnr_db": 84.77112662289905
+        },
+        "vz": {
+          "bound": 0.726553662109375,
+          "codec_bound": 0.7265536189079285,
+          "compressed_bytes": 313198313,
+          "cuda_event_seconds": {
+            "compression": 0.003601408001391719,
+            "decompression": 0.005858911983534546
+          },
+          "max_error": 0.7265625,
+          "over_bound": 2774,
+          "mse": 0.17596284753103797,
+          "psnr_db": 84.77114410887998
+        }
+      }
+    },
+    {
+      "case": "rel-min-1e-3",
+      "mode": "plain",
+      "bound": "rel-min",
+      "epsilon": 0.001,
+      "raw_bytes": 6742892808,
+      "compressed_bytes": 1773862420,
+      "compression_ratio": 3.8012490326053583,
+      "positions_ratio": 3.017682289999691,
+      "velocities_ratio": 5.134453273445016,
+      "over_bound": 15008,
+      "fields": {
+        "xx": {
+          "bound": 0.06399999618530273,
+          "codec_bound": 0.06399999558925629,
+          "compressed_bytes": 324818852,
+          "cuda_event_seconds": {
+            "compression": 0.003096415998464443,
+            "decompression": 0.004015679839865244
+          },
+          "max_error": 0.06400299072265625,
+          "over_bound": 1164,
+          "mse": 0.001365575180016391,
+          "psnr_db": 64.77044281527853
+        },
+        "yy": {
+          "bound": 0.06399999618530273,
+          "codec_bound": 0.06399999558925629,
+          "compressed_bytes": 395119848,
+          "cuda_event_seconds": {
+            "compression": 0.003385184048917607,
+            "decompression": 0.0020155200967716695
+          },
+          "max_error": 0.0640106201171875,
+          "over_bound": 6067,
+          "mse": 0.001365491070029935,
+          "psnr_db": 76.8119101454401
+        },
+        "zz": {
+          "bound": 0.06399999618530273,
+          "codec_bound": 0.06399999558925629,
+          "compressed_bytes": 397291704,
+          "cuda_event_seconds": {
+            "compression": 0.0034150080708656217,
+            "decompression": 0.0018086400045952532
+          },
+          "max_error": 0.0640106201171875,
+          "over_bound": 6058,
+          "mse": 0.0013655555134907407,
+          "psnr_db": 76.81170518782716
+        },
+        "vx": {
+          "bound": 6.908747802734375,
+          "codec_bound": 6.908747673034668,
+          "compressed_bytes": 216838564,
+          "cuda_event_seconds": {
+            "compression": 0.002662496092036965,
+            "decompression": 0.009542752247038707
+          },
+          "max_error": 6.908935546875,
+          "over_bound": 547,
+          "mse": 15.910533139160071,
+          "psnr_db": 64.77113946456737
+        },
+        "vy": {
+          "bound": 6.908747802734375,
+          "codec_bound": 6.908747673034668,
+          "compressed_bytes": 218560056,
+          "cuda_event_seconds": {
+            "compression": 0.002681920049322999,
+            "decompression": 0.003349663969423317
+          },
+          "max_error": 6.9088134765625,
+          "over_bound": 558,
+          "mse": 15.91038245743504,
+          "psnr_db": 65.18223803992112
+        },
+        "vz": {
+          "bound": 6.908747802734375,
+          "codec_bound": 6.908747673034668,
+          "compressed_bytes": 221233396,
+          "cuda_event_seconds": {
+            "compression": 0.0027484159475188634,
+            "decompression": 0.00830591962327967
+          },
+          "max_error": 6.908935546875,
+          "over_bound": 614,
+          "mse": 15.91012569818123,
+          "psnr_db": 65.20861781440342
+        }
+      }
+    },
+    {
+      "case": "rel-min-1e-3",
+      "mode": "outlier",
+      "bound": "rel-min",
+      "epsilon": 0.001,
+      "raw_bytes": 6742892808,
+      "compressed_bytes": 1028213913,
+      "compression_ratio": 6.557869644387899,
+      "positions_ratio": 7.861653269635339,
+      "velocities_ratio": 5.625012525090745,
+      "over_bound": 15008,
+      "fields": {
+        "xx": {
+          "bound": 0.06399999618530273,
+          "codec_bound": 0.06399999558925629,
+          "compressed_bytes": 133267315,
+          "cuda_event_seconds": {
+            "compression": 0.003141376014795309,
+            "decompression": 0.001780768036603859
+          },
+          "max_error": 0.06400299072265625,
+          "over_bound": 1164,
+          "mse": 0.001365575180016391,
+          "psnr_db": 64.77044281527853
+        },
+        "yy": {
+          "bound": 0.06399999618530273,
+          "codec_bound": 0.06399999558925629,
+          "compressed_bytes": 142823345,
+          "cuda_event_seconds": {
+            "compression": 0.0031520960370632007,
+            "decompression": 0.0018995200406179249
+          },
+          "max_error": 0.0640106201171875,
+          "over_bound": 6067,
+          "mse": 0.001365491070029935,
+          "psnr_db": 76.8119101454401
+        },
+        "zz": {
+          "bound": 0.06399999618530273,
+          "codec_bound": 0.06399999558925629,
+          "compressed_bytes": 152756338,
+          "cuda_event_seconds": {
+            "compression": 0.0031742079217550304,
+            "decompression": 0.0019312000271159307
+          },
+          "max_error": 0.0640106201171875,
+          "over_bound": 6058,
+          "mse": 0.0013655555134907407,
+          "psnr_db": 76.81170518782716
+        },
+        "vx": {
+          "bound": 6.908747802734375,
+          "codec_bound": 6.908747673034668,
+          "compressed_bytes": 198991728,
+          "cuda_event_seconds": {
+            "compression": 0.0033228800265112293,
+            "decompression": 0.00969612784908976
+          },
+          "max_error": 6.908935546875,
+          "over_bound": 547,
+          "mse": 15.910533139160071,
+          "psnr_db": 64.77113946456737
+        },
+        "vy": {
+          "bound": 6.908747802734375,
+          "codec_bound": 6.908747673034668,
+          "compressed_bytes": 199593954,
+          "cuda_event_seconds": {
+            "compression": 0.00321731209285274,
+            "decompression": 0.002092799903085161
+          },
+          "max_error": 6.9088134765625,
+          "over_bound": 558,
+          "mse": 15.91038245743504,
+          "psnr_db": 65.18223803992112
+        },
+        "vz": {
+          "bound": 6.908747802734375,
+          "codec_bound": 6.908747673034668,
+          "compressed_bytes": 200781233,
+          "cuda_event_seconds": {
+            "compression": 0.00326351999784409,
+            "decompression": 0.0019225920424999965
+          },
+          "max_error": 6.908935546875,
+          "over_bound": 614,
+          "mse": 15.91012569818123,
+          "psnr_db": 65.20861781440342
+        }
+      }
+    },
+    {
+      "case": "rel-min-1e-4",
+      "mode": "plain",
+      "bound": "rel-min",
+      "epsilon": 0.0001,
+      "raw_bytes": 6742892808,
+      "compressed_bytes": 2474654616,
+      "compression_ratio": 2.724781375309305,
+      "positions_ratio": 2.289529670880205,
+      "velocities_ratio": 3.364364954070075,
+      "over_bound": 309167,
+      "fields": {
+        "xx": {
+          "bound": 0.006399999618530274,
+          "codec_bound": 0.006399999372661114,
+          "compressed_bytes": 443098348,
+          "cuda_event_seconds": {
+            "compression": 0.003467423921259986,
+            "decompression": 0.0043355841686403464
+          },
+          "max_error": 0.006404876708984375,
+          "over_bound": 39972,
+          "mse": 1.365261503616867e-05,
+          "psnr_db": 84.77144051631889
+        },
+        "yy": {
+          "bound": 0.006399999618530274,
+          "codec_bound": 0.006399999372661114,
+          "compressed_bytes": 514325108,
+          "cuda_event_seconds": {
+            "compression": 0.003579456088502191,
+            "decompression": 0.005138783925404503
+          },
+          "max_error": 0.00640869140625,
+          "over_bound": 131893,
+          "mse": 1.3653674029302573e-05,
+          "psnr_db": 96.81230348650519
+        },
+        "zz": {
+          "bound": 0.006399999618530274,
+          "codec_bound": 0.006399999372661114,
+          "compressed_bytes": 515126320,
+          "cuda_event_seconds": {
+            "compression": 0.003632096049853199,
+            "decompression": 0.0020699839581936395
+          },
+          "max_error": 0.00640869140625,
+          "over_bound": 128216,
+          "mse": 1.365306004185064e-05,
+          "psnr_db": 96.81249878731391
+        },
+        "vx": {
+          "bound": 0.6908747802734375,
+          "codec_bound": 0.6908747553825378,
+          "compressed_bytes": 331934720,
+          "cuda_event_seconds": {
+            "compression": 0.003256351952416273,
+            "decompression": 0.0018877439510132784
+          },
+          "max_error": 0.6910400390625,
+          "over_bound": 2787,
+          "mse": 0.15910411162586108,
+          "psnr_db": 84.77117275946428
+        },
+        "vy": {
+          "bound": 0.6908747802734375,
+          "codec_bound": 0.6908747553825378,
+          "compressed_bytes": 333723996,
+          "cuda_event_seconds": {
+            "compression": 0.004805856222905844,
+            "decompression": 0.0018864320519986625
+          },
+          "max_error": 0.6910400390625,
+          "over_bound": 3009,
+          "mse": 0.15909656819885923,
+          "psnr_db": 85.18243611659899
+        },
+        "vz": {
+          "bound": 0.6908747802734375,
+          "codec_bound": 0.6908747553825378,
+          "compressed_bytes": 336446124,
+          "cuda_event_seconds": {
+            "compression": 0.00314736009059991,
+            "decompression": 0.002149087904308834
+          },
+          "max_error": 0.6910400390625,
+          "over_bound": 3290,
+          "mse": 0.1591083294896131,
+          "psnr_db": 85.20842476232441
+        }
+      }
+    },
+    {
+      "case": "rel-min-1e-4",
+      "mode": "outlier",
+      "bound": "rel-min",
+      "epsilon": 0.0001,
+      "raw_bytes": 6742892808,
+      "compressed_bytes": 1703817244,
+      "compression_ratio": 3.9575211671000083,
+      "positions_ratio": 4.434689646441914,
+      "velocities_ratio": 3.5730629215827547,
+      "over_bound": 309167,
+      "fields": {
+        "xx": {
+          "bound": 0.006399999618530274,
+          "codec_bound": 0.006399999372661114,
+          "compressed_bytes": 244785967,
+          "cuda_event_seconds": {
+            "compression": 0.003277760032558535,
+            "decompression": 0.002395231963693012
+          },
+          "max_error": 0.006404876708984375,
+          "over_bound": 39972,
+          "mse": 1.365261503616867e-05,
+          "psnr_db": 84.77144051631889
+        },
+        "yy": {
+          "bound": 0.006399999618530274,
+          "codec_bound": 0.006399999372661114,
+          "compressed_bytes": 252770639,
+          "cuda_event_seconds": {
+            "compression": 0.0032730560278297757,
+            "decompression": 0.0018084160089322612
+          },
+          "max_error": 0.00640869140625,
+          "over_bound": 131893,
+          "mse": 1.3653674029302573e-05,
+          "psnr_db": 96.81230348650519
+        },
+        "zz": {
+          "bound": 0.006399999618530274,
+          "codec_bound": 0.006399999372661114,
+          "compressed_bytes": 262687441,
+          "cuda_event_seconds": {
+            "compression": 0.003277631995654006,
+            "decompression": 0.00190006399120997
+          },
+          "max_error": 0.00640869140625,
+          "over_bound": 128216,
+          "mse": 1.365306004185064e-05,
+          "psnr_db": 96.81249878731391
+        },
+        "vx": {
+          "bound": 0.6908747802734375,
+          "codec_bound": 0.6908747553825378,
+          "compressed_bytes": 313457372,
+          "cuda_event_seconds": {
+            "compression": 0.0033964159452743907,
+            "decompression": 0.003580096006920331
+          },
+          "max_error": 0.6910400390625,
+          "over_bound": 2787,
+          "mse": 0.15910411162586108,
+          "psnr_db": 84.77117275946428
+        },
+        "vy": {
+          "bound": 0.6908747802734375,
+          "codec_bound": 0.6908747553825378,
+          "compressed_bytes": 314275897,
+          "cuda_event_seconds": {
+            "compression": 0.003505311960467821,
+            "decompression": 0.0025981440561432434
+          },
+          "max_error": 0.6910400390625,
+          "over_bound": 3009,
+          "mse": 0.15909656819885923,
+          "psnr_db": 85.18243611659899
+        },
+        "vz": {
+          "bound": 0.6908747802734375,
+          "codec_bound": 0.6908747553825378,
+          "compressed_bytes": 315839928,
+          "cuda_event_seconds": {
+            "compression": 0.0034947519248901063,
+            "decompression": 0.0020543999660679164
+          },
+          "max_error": 0.6910400390625,
+          "over_bound": 3290,
+          "mse": 0.1591083294896131,
+          "psnr_db": 85.20842476232441
+        }
+      }
+    },
+    {
+      "case": "rel-min-1e-5",
+      "mode": "plain",
+      "bound": "rel-min",
+      "epsilon": 1e-05,
+      "raw_bytes": 6742892808,
+      "compressed_bytes": 3175608112,
+      "compression_ratio": 2.1233390803228933,
+      "positions_ratio": 1.8484085354671151,
+      "velocities_ratio": 2.4943457126050075,
+      "over_bound": 4140653,
+      "fields": {
+        "xx": {
+          "bound": 0.0006399999618530274,
+          "codec_bound": 0.0006399999256245792,
+          "compressed_bytes": 560205424,
+          "cuda_event_seconds": {
+            "compression": 0.0038613440928868393,
+            "decompression": 0.002230400086167462
+          },
+          "max_error": 0.000640869140625,
+          "over_bound": 237116,
+          "mse": 1.3652518378275605e-07,
+          "psnr_db": 104.77147126364318
+        },
+        "yy": {
+          "bound": 0.0006399999618530274,
+          "codec_bound": 0.0006399999256245792,
+          "compressed_bytes": 631249712,
+          "cuda_event_seconds": {
+            "compression": 0.004096928111918015,
+            "decompression": 0.011997119898239162
+          },
+          "max_error": 0.000640869140625,
+          "over_bound": 1905152,
+          "mse": 1.3656102353065535e-07,
+          "psnr_db": 116.8115311567735
+        },
+        "zz": {
+          "bound": 0.0006399999618530274,
+          "codec_bound": 0.0006399999256245792,
+          "compressed_bytes": 632517400,
+          "cuda_event_seconds": {
+            "compression": 0.003908607962294944,
+            "decompression": 0.0033266560983995206
+          },
+          "max_error": 0.000640869140625,
+          "over_bound": 1898105,
+          "mse": 1.3654848259483838e-07,
+          "psnr_db": 116.81193000478903
+        },
+        "vx": {
+          "bound": 0.06908747802734376,
+          "codec_bound": 0.06908747553825378,
+          "compressed_bytes": 448463456,
+          "cuda_event_seconds": {
+            "compression": 0.0034182400675348934,
+            "decompression": 0.0019131519780798804
+          },
+          "max_error": 0.069091796875,
+          "over_bound": 30834,
+          "mse": 0.0015910232131238291,
+          "psnr_db": 104.77122162857464
+        },
+        "vy": {
+          "bound": 0.06908747802734376,
+          "codec_bound": 0.06908747553825378,
+          "compressed_bytes": 450186932,
+          "cuda_event_seconds": {
+            "compression": 0.0034675519467915745,
+            "decompression": 0.005748415940917208
+          },
+          "max_error": 0.069091796875,
+          "over_bound": 32964,
+          "mse": 0.0015910211595638998,
+          "psnr_db": 105.18228467911024
+        },
+        "vz": {
+          "bound": 0.06908747802734376,
+          "codec_bound": 0.06908747553825378,
+          "compressed_bytes": 452985188,
+          "cuda_event_seconds": {
+            "compression": 0.0034037120303996556,
+            "decompression": 0.001904479981114292
+          },
+          "max_error": 0.069091796875,
+          "over_bound": 36482,
+          "mse": 0.0015909105075496296,
+          "psnr_db": 105.20889642000736
+        }
+      }
+    },
+    {
+      "case": "rel-min-1e-5",
+      "mode": "outlier",
+      "bound": "rel-min",
+      "epsilon": 1e-05,
+      "raw_bytes": 6742892808,
+      "compressed_bytes": 2421873355,
+      "compression_ratio": 2.784164082766417,
+      "positions_ratio": 3.0015961257824326,
+      "velocities_ratio": 2.596105310719798,
+      "over_bound": 4140653,
+      "fields": {
+        "xx": {
+          "bound": 0.0006399999618530274,
+          "codec_bound": 0.0006399999256245792,
+          "compressed_bytes": 360996657,
+          "cuda_event_seconds": {
+            "compression": 0.003569663997689171,
+            "decompression": 0.0037191679491517093
+          },
+          "max_error": 0.000640869140625,
+          "over_bound": 237116,
+          "mse": 1.3652518378275605e-07,
+          "psnr_db": 104.77147126364318
+        },
+        "yy": {
+          "bound": 0.0006399999618530274,
+          "codec_bound": 0.0006399999256245792,
+          "compressed_bytes": 376189236,
+          "cuda_event_seconds": {
+            "compression": 0.004417471883381076,
+            "decompression": 0.002464672090060564
+          },
+          "max_error": 0.000640869140625,
+          "over_bound": 1905152,
+          "mse": 1.3656102353065535e-07,
+          "psnr_db": 116.8115311567735
+        },
+        "zz": {
+          "bound": 0.0006399999618530274,
+          "codec_bound": 0.0006399999256245792,
+          "compressed_bytes": 386031976,
+          "cuda_event_seconds": {
+            "compression": 0.003771584028881728,
+            "decompression": 0.0026652159694359806
+          },
+          "max_error": 0.000640869140625,
+          "over_bound": 1898105,
+          "mse": 1.3654848259483838e-07,
+          "psnr_db": 116.81193000478903
+        },
+        "vx": {
+          "bound": 0.06908747802734376,
+          "codec_bound": 0.06908747553825378,
+          "compressed_bytes": 431900375,
+          "cuda_event_seconds": {
+            "compression": 0.003651551964553682,
+            "decompression": 0.002326272010587918
+          },
+          "max_error": 0.069091796875,
+          "over_bound": 30834,
+          "mse": 0.0015910232131238291,
+          "psnr_db": 104.77122162857464
+        },
+        "vy": {
+          "bound": 0.06908747802734376,
+          "codec_bound": 0.06908747553825378,
+          "compressed_bytes": 432619867,
+          "cuda_event_seconds": {
+            "compression": 0.003642623896335911,
+            "decompression": 0.004068640235116884
+          },
+          "max_error": 0.069091796875,
+          "over_bound": 32964,
+          "mse": 0.0015910211595638998,
+          "psnr_db": 105.18228467911024
+        },
+        "vz": {
+          "bound": 0.06908747802734376,
+          "codec_bound": 0.06908747553825378,
+          "compressed_bytes": 434135244,
+          "cuda_event_seconds": {
+            "compression": 0.009486783988991864,
+            "decompression": 0.0022497279654114374
+          },
+          "max_error": 0.069091796875,
+          "over_bound": 36482,
+          "mse": 0.0015909105075496296,
+          "psnr_db": 105.20889642000736
+        }
+      }
+    }
+  ]
+}
