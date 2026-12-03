@@ -26,3 +26,5 @@
   power-spectrum and halo-catalog comparison tools.
 - Record the full HACC benchmark matrix, device and host throughput samples,
   reference codec results, and power-spectrum measurements.
+- Add a cuSZp2 HACC baseline runner and record compression ratios, strict
+  per-field error checks, and CUDA-event samples for both encoding modes.
