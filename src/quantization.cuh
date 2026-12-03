@@ -18,8 +18,7 @@ struct Extent {
 
 class InputChunk {
 public:
-    InputChunk(const Fields &fields, uint64_t offset, uint32_t count, int channels)
-        : storage_(fields.on_device ? 0 : size_t(count) * channels) {
+    InputChunk(const Fields &fields, uint64_t offset, uint32_t count, int channels) {
         const float *input[] = {fields.x, fields.y, fields.z, fields.vx, fields.vy, fields.vz};
         if (fields.on_device) {
             for (int axis = 0; axis < channels; ++axis)
@@ -28,30 +27,30 @@ public:
         }
 
         const size_t bytes = size_t(count) * sizeof(float);
+        auto *device = static_cast<float *>(execution_stream->input_buffer(bytes * channels));
         float *pinned = execution_stream->staged() ?
-            static_cast<float *>(execution_stream->staging(bytes * channels)) : nullptr;
+            static_cast<float *>(execution_stream->input_staging(bytes * channels)) : nullptr;
         for (int axis = 0; axis < channels; ++axis) {
             const size_t begin = size_t(count) * axis;
-            fields_.data[axis] = storage_.get() + begin;
+            fields_.data[axis] = device + begin;
             if (pinned) {
                 std::memcpy(pinned + begin, input[axis] + offset, bytes);
             } else {
-                cuda_check(cudaMemcpyAsync(storage_.get() + begin, input[axis] + offset, bytes,
+                cuda_check(cudaMemcpyAsync(device + begin, input[axis] + offset, bytes,
                                            cudaMemcpyHostToDevice, cuda_stream()));
             }
         }
         if (pinned) {
-            cuda_check(cudaMemcpyAsync(storage_.get(), pinned, bytes * channels,
+            cuda_check(cudaMemcpyAsync(device, pinned, bytes * channels,
                                        cudaMemcpyHostToDevice, cuda_stream()));
+            execution_stream->input_copy_queued();
         }
-        cuda_check(cudaStreamSynchronize(cuda_stream()));
     }
 
     Channels<const float> view() const { return fields_; }
 
 private:
     Channels<const float> fields_;
-    DeviceBuffer<float> storage_;
 };
 
 __device__ inline uint32_t ordered_bits(float value) {

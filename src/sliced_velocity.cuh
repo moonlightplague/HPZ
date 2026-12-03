@@ -249,14 +249,26 @@ void encode_velocity_slices(Chunk &chunk, const Key *keys) {
     chunk.sliced_velocities = true;
 }
 
-__global__ void __launch_bounds__(superblock)
-count_velocity_slices(RunStarts starts, uint32_t n, SliceCounts *counts) {
-    const uint32_t begin = blockIdx.x * superblock;
-    const uint32_t active = min(uint32_t(superblock), n - begin);
-    const bool first = threadIdx.x < active && (threadIdx.x == 0 || starts(begin + threadIdx.x));
-    const uint32_t segments = __syncthreads_count(first);
-    if (threadIdx.x == 0)
-        counts[blockIdx.x] = slice_counts(active, segments);
+__device__ inline uint32_t segment_bits(RunStarts starts, uint32_t block, uint32_t word, uint32_t valid) {
+    const uint32_t begin = word * warp_size;
+    if (begin >= valid)
+        return 0;
+    uint32_t bits = starts.flags[block * codes_per_superblock + word] | (word == 0 ? 1u : 0u);
+    const uint32_t size = valid - begin;
+    if (size < warp_size)
+        bits &= (1u << size) - 1;
+    return bits;
+}
+
+__global__ void count_velocity_slices(RunStarts starts, uint32_t n, SliceCounts *counts) {
+    const uint32_t sb = (blockIdx.x * blockDim.x + threadIdx.x) / warp_size;
+    if (sb < (n + superblock - 1) / superblock) {
+        const uint32_t lane = threadIdx.x % warp_size;
+        const uint32_t valid = min(uint32_t(superblock), n - sb * superblock);
+        const uint32_t segments = warp_sum(uint32_t(__popc(segment_bits(starts, sb, lane, valid))));
+        if (lane == 0)
+            counts[sb] = slice_counts(valid, segments);
+    }
 }
 
 struct VelocityStreamViews {
@@ -264,16 +276,23 @@ struct VelocityStreamViews {
     StreamView gaps;
 };
 
+struct AddQuantizedVelocity {
+    __device__ QuantizedVelocity operator()(QuantizedVelocity left, QuantizedVelocity right) const {
+        return {{left.axes[0] + right.axes[0], left.axes[1] + right.axes[1], left.axes[2] + right.axes[2]}};
+    }
+};
+
 template<class Gap>
 __global__ void __launch_bounds__(slice_threads, 3)
 decode_velocity_slices(VelocityStreamViews streams, RunStarts starts, uint32_t n,
                        VelocityParams params, const SliceCounts *offsets, Axes<float> output,
                        uint32_t *error) {
-    using RankScan = cub::BlockScan<int, slice_threads>;
+    using ResidualScan = cub::BlockScan<QuantizedVelocity, slice_threads>;
     using WideScan = cub::BlockScan<unsigned long long, slice_threads>;
     __shared__ GolombDecode<slice_threads> golomb;
-    __shared__ typename RankScan::TempStorage segment_scan;
+    __shared__ typename ResidualScan::TempStorage residual_scan;
     __shared__ typename WideScan::TempStorage gap_scan;
+    __shared__ uint32_t flags[codes_per_superblock], first_rank[codes_per_superblock];
     __shared__ uint64_t first_keys[superblock], gap_bases[superblock];
     __shared__ Gap gaps[superblock];
 
@@ -283,14 +302,30 @@ decode_velocity_slices(VelocityStreamViews streams, RunStarts starts, uint32_t n
     const uint32_t valid = min(uint32_t(superblock), n - base);
     const uint32_t segments = offsets[sb + 1].segments - offsets[sb].segments;
     const uint32_t gap_count = valid - segments;
-    int first[slice_items], rank[slice_items];
+    if (threadIdx.x < warp_size) {
+        const uint32_t lane = threadIdx.x;
+        const uint32_t bits = segment_bits(starts, sb, lane, valid);
+        const uint32_t local = __popc(bits);
+        uint32_t inclusive = local;
+#pragma unroll
+        for (int offset = 1; offset < warp_size; offset <<= 1) {
+            const uint32_t before = __shfl_up_sync(full_warp, inclusive, offset);
+            if (lane >= offset)
+                inclusive += before;
+        }
+        flags[lane] = bits;
+        first_rank[lane] = inclusive - local;
+    }
+    __syncthreads();
+    const uint32_t word = begin / warp_size;
+    const uint32_t bits = flags[word];
+    uint32_t first[slice_items], rank[slice_items];
 #pragma unroll
     for (int j = 0; j < slice_items; ++j) {
-        const uint32_t i = begin + j;
-        first[j] = i < valid && (i == 0 || starts(base + i));
+        const uint32_t bit = 1u << ((begin + j) % warp_size);
+        first[j] = (bits & bit) != 0;
+        rank[j] = first_rank[word] + __popc(bits & (bit - 1)) + first[j];
     }
-    RankScan(segment_scan).InclusiveSum(first, rank);
-    __syncthreads();
 
     QuantizedVelocity q[slice_items];
     bool invalid = false;
@@ -301,18 +336,13 @@ decode_velocity_slices(VelocityStreamViews streams, RunStarts starts, uint32_t n
                 atomicExch(error, 1u);
             return;
         }
-        int residual[slice_items], sums[slice_items];
 #pragma unroll
         for (int j = 0; j < slice_items; ++j) {
             invalid |= delta[j] > max_residual;
-            residual[j] = delta[j] <= max_residual ? unzigzag(delta[j]) : 0;
+            q[j].axes[axis] = delta[j] <= max_residual ? unzigzag(delta[j]) : 0;
         }
-        RankScan(segment_scan).InclusiveSum(residual, sums);
-        __syncthreads();
-#pragma unroll
-        for (int j = 0; j < slice_items; ++j)
-            q[j].axes[axis] = sums[j];
     }
+    ResidualScan(residual_scan).InclusiveScan(q, q, AddQuantizedVelocity{});
 #pragma unroll
     for (int j = 0; j < slice_items; ++j) {
         const uint32_t i = begin + j;
@@ -407,7 +437,9 @@ template<class Gap>
 void decode_sliced_multiset(const Chunk &chunk, RunStarts starts, Axes<float> output, uint32_t *error) {
     const uint32_t blocks = superblocks(chunk.n);
     DeviceBuffer<SliceCounts> counts(blocks), offsets(blocks + 1);
-    count_velocity_slices<<<blocks, superblock, 0, cuda_stream()>>>(starts, chunk.n, counts.get());
+    constexpr int slices_per_block = threads / warp_size;
+    count_velocity_slices<<<(blocks + slices_per_block - 1) / slices_per_block, threads, 0, cuda_stream()>>>(
+        starts, chunk.n, counts.get());
     cuda_check(cudaGetLastError());
     const SliceCounts total = scan_slices(counts, offsets, blocks, AddSliceCounts{});
     if (total.segments != chunk.segments || total.gap_codes != chunk.gaps.codes.size())

@@ -344,7 +344,7 @@ void decode_chunk(const Chunk &chunk, Channels<float> output, bool on_device,
     const size_t output_bytes = axis_bytes * channels;
     if (!on_device) {
         if (execution_stream->staged())
-            execution_stream->staging(output_bytes);
+            execution_stream->reserve_output(output_bytes);
         for (int axis = 0; axis < channels; ++axis)
             decoded.data[axis] = device_output.get() + size_t(chunk.n) * axis;
     }
@@ -392,7 +392,7 @@ void decode_chunk(const Chunk &chunk, Channels<float> output, bool on_device,
 
     if (!on_device) {
         if (execution_stream->staged()) {
-            auto *pinned = static_cast<float *>(execution_stream->staging(output_bytes));
+            auto *pinned = static_cast<float *>(execution_stream->output_staging(output_bytes));
             cuda_check(cudaMemcpyAsync(pinned, device_output.get(), output_bytes, cudaMemcpyDeviceToHost, cuda_stream()));
             cuda_check(cudaStreamSynchronize(cuda_stream()));
             for (int axis = 0; axis < channels; ++axis)

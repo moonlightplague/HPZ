@@ -13,3 +13,5 @@
   writing, and decoding. Continue to read packed K files from M2.
 - Vectorize GPU range and position decode and pipeline chunks across CUDA
   streams with pinned host staging.
+- Reduce slice dispatch and residual scan overhead, reuse input buffers across
+  chunks, and document file compatibility and shared-GPU throughput.

@@ -114,7 +114,7 @@ StreamHeader read_stream_header(Reader &reader, uint8_t id, uint8_t width, uint3
 
 template<class T>
 void write_words(std::vector<uint8_t> &file, const std::vector<T> &words) {
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     if (!words.empty()) {
         const auto *bytes = reinterpret_cast<const uint8_t *>(words.data());
         file.insert(file.end(), bytes, bytes + words.size() * sizeof(T));
@@ -130,7 +130,7 @@ std::vector<T> read_words(Reader &reader, size_t count) {
     if (count > reader.remaining() / sizeof(T))
         invalid("truncated stream");
     std::vector<T> words(count);
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     if (count)
         std::memcpy(words.data(), reader.take(count * sizeof(T)), count * sizeof(T));
 #else

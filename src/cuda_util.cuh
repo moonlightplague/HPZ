@@ -50,7 +50,13 @@ public:
     }
 
     ~ExecutionStream() {
+        if (input_)
+            cudaFreeAsync(input_, stream_);
         cudaStreamSynchronize(stream_);
+        if (input_ready_)
+            cudaEventDestroy(input_ready_);
+        if (input_staging_)
+            cudaFreeHost(input_staging_);
         if (staging_)
             cudaFreeHost(staging_);
         cudaStreamDestroy(stream_);
@@ -62,22 +68,65 @@ public:
     cudaStream_t get() const { return stream_; }
     bool staged() const { return staged_; }
 
+    void *input_buffer(size_t bytes) {
+        if (bytes > input_capacity_) {
+            if (input_)
+                cuda_check(cudaFreeAsync(input_, stream_));
+            input_ = nullptr;
+            input_capacity_ = 0;
+            cuda_check(cudaMallocAsync(&input_, bytes, stream_));
+            input_capacity_ = bytes;
+        }
+        return input_;
+    }
+
+    void *input_staging(size_t bytes) {
+        if (!input_ready_)
+            cuda_check(cudaEventCreateWithFlags(&input_ready_, cudaEventDisableTiming));
+        cuda_check(cudaEventSynchronize(input_ready_));
+        return reserve_pinned(input_staging_, input_staging_capacity_, bytes);
+    }
+
+    void input_copy_queued() { cuda_check(cudaEventRecord(input_ready_, stream_)); }
+
+    void reserve_output(size_t bytes) {
+        if (bytes > input_staging_capacity_)
+            staging(bytes);
+    }
+
+    void *output_staging(size_t bytes) {
+        if (bytes <= input_staging_capacity_) {
+            cuda_check(cudaEventSynchronize(input_ready_));
+            return input_staging_;
+        }
+        return staging(bytes);
+    }
+
     // Callers synchronize their copy before the staging area is reused.
     void *staging(size_t bytes) {
-        if (bytes > capacity_) {
-            if (staging_)
-                cuda_check(cudaFreeHost(staging_));
-            staging_ = nullptr;
-            capacity_ = 0;
-            cuda_check(cudaMallocHost(&staging_, bytes));
-            capacity_ = bytes;
-        }
-        return staging_;
+        return reserve_pinned(staging_, capacity_, bytes);
     }
 
 private:
+    static void *reserve_pinned(void *&ptr, size_t &capacity, size_t bytes) {
+        if (bytes > capacity) {
+            if (ptr)
+                cuda_check(cudaFreeHost(ptr));
+            ptr = nullptr;
+            capacity = 0;
+            cuda_check(cudaMallocHost(&ptr, bytes));
+            capacity = bytes;
+        }
+        return ptr;
+    }
+
     cudaStream_t stream_{};
     bool staged_;
+    void *input_ = nullptr;
+    size_t input_capacity_ = 0;
+    void *input_staging_ = nullptr;
+    size_t input_staging_capacity_ = 0;
+    cudaEvent_t input_ready_ = nullptr;
     void *staging_ = nullptr;
     size_t capacity_ = 0;
 };
