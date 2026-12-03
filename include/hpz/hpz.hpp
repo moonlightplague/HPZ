@@ -32,13 +32,14 @@ struct Fields {
     bool on_device = false;
 };
 
-// M1 supports positions_only, High mode, and finite positions. A bound that
-// cannot be met by the position grid is reported as an error.
+// HIGH compression accepts finite positions and, unless positions_only is set,
+// finite velocities. Values that cannot meet the bound are stored losslessly.
 std::vector<uint8_t> compress(const Fields &fields, const Options &options);
 
 struct FileInfo {
     uint64_t particles;
     uint32_t chunks;
+    bool positions_only;
 };
 
 FileInfo inspect(const uint8_t *buf, size_t len);
@@ -47,5 +48,10 @@ FileInfo inspect(const uint8_t *buf, size_t len);
 // use the current CUDA device. Both functions emit rows in codec order.
 void decompress(const uint8_t *buf, size_t len, float *out[6], bool out_on_device);
 size_t decompress_chunk(const uint8_t *buf, size_t len, uint32_t chunk, float *out[6]);
+
+// Decode into host arrays, then verify each row against the original fields
+// in codec order. Throws if the original count or any position/velocity differs
+// beyond the stored bound.
+void decompress_verified(const uint8_t *buf, size_t len, const Fields &original, float *out[6]);
 
 } // namespace hpz

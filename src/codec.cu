@@ -1,218 +1,11 @@
-#include "cuda_util.cuh"
-#include "golomb.cuh"
-#include "morton.cuh"
+#include "quantization.cuh"
+#include "velocity.cuh"
 
-#include <cub/block/block_reduce.cuh>
 #include <cub/device/device_radix_sort.cuh>
 #include <cub/device/device_run_length_encode.cuh>
-#include <cub/device/device_scan.cuh>
-#include <thrust/iterator/transform_iterator.h>
-
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <cstring>
-#include <limits>
-#include <stdexcept>
 
 namespace hpz::detail {
 namespace {
-
-constexpr int threads = 256;
-
-template<class T>
-struct Axes {
-    T *data[3];
-};
-
-struct Extent {
-    float lo[3], hi[3];
-};
-
-class InputChunk {
-public:
-    InputChunk(const Fields &fields, uint64_t offset, uint32_t count)
-        : bytes_(fields.on_device ? 0 : size_t(count) * 3) {
-        const float *input[] = {fields.x, fields.y, fields.z};
-        for (int axis = 0; axis < 3; ++axis) {
-            const float *source = input[axis] + offset;
-            if (fields.on_device) {
-                axes.data[axis] = source;
-            } else {
-                float *dest = bytes_.get() + size_t(count) * axis;
-                cuda_check(cudaMemcpy(dest, source, size_t(count) * sizeof(float), cudaMemcpyHostToDevice));
-                axes.data[axis] = dest;
-            }
-        }
-    }
-
-    Axes<const float> axes;
-
-private:
-    DeviceBuffer<float> bytes_;
-};
-
-int grid_size(uint32_t n) {
-    return std::min<uint32_t>((n + threads - 1) / threads, 2048);
-}
-
-__device__ uint32_t ordered_bits(float value) {
-    const uint32_t bits = __float_as_uint(value);
-    return bits & 0x80000000u ? ~bits : bits | 0x80000000u;
-}
-
-float ordered_float(uint32_t ordered) {
-    const uint32_t bits = ordered & 0x80000000u ? ordered & 0x7fffffffu : ~ordered;
-    float value;
-    std::memcpy(&value, &bits, sizeof(value));
-    return value;
-}
-
-__global__ void range_kernel(Axes<const float> xyz, uint32_t n, uint32_t *range) {
-    using Reduce = cub::BlockReduce<uint32_t, threads>;
-    __shared__ typename Reduce::TempStorage storage;
-    for (int axis = 0; axis < 3; ++axis) {
-        uint32_t lo = UINT32_MAX;
-        uint32_t hi = 0;
-        for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x) {
-            const uint32_t ordered = ordered_bits(xyz.data[axis][i]);
-            lo = min(lo, ordered);
-            hi = max(hi, ordered);
-        }
-        const uint32_t block_lo = Reduce(storage).Reduce(lo, cub::Min());
-        __syncthreads();
-        const uint32_t block_hi = Reduce(storage).Reduce(hi, cub::Max());
-        if (threadIdx.x == 0) {
-            atomicMin(range + 2 * axis, block_lo);
-            atomicMax(range + 2 * axis + 1, block_hi);
-        }
-        __syncthreads();
-    }
-}
-
-Extent measure_extent(const Fields &fields, uint32_t chunk_size) {
-    uint32_t range[6] = {UINT32_MAX, 0, UINT32_MAX, 0, UINT32_MAX, 0};
-    DeviceBuffer<uint32_t> device_range(6);
-    device_range.upload(range, 6);
-    for (uint64_t offset = 0; offset < fields.n; offset += chunk_size) {
-        const uint32_t n = std::min<uint64_t>(fields.n - offset, chunk_size);
-        const InputChunk input(fields, offset, n);
-        range_kernel<<<grid_size(n), threads>>>(input.axes, n, device_range.get());
-        cuda_check(cudaGetLastError());
-    }
-    device_range.download(range, 6);
-    Extent extent;
-    for (int axis = 0; axis < 3; ++axis) {
-        extent.lo[axis] = ordered_float(range[2 * axis]);
-        extent.hi[axis] = ordered_float(range[2 * axis + 1]);
-        if (!std::isfinite(extent.lo[axis]) || !std::isfinite(extent.hi[axis]))
-            throw std::invalid_argument("Position fields must contain finite values");
-    }
-    return extent;
-}
-
-Extent domain_extent(const std::array<double, 6> &domain) {
-    Extent extent;
-    for (int axis = 0; axis < 3; ++axis) {
-        extent.lo[axis] = static_cast<float>(domain[2 * axis]);
-        extent.hi[axis] = static_cast<float>(domain[2 * axis + 1]);
-        if (!std::isfinite(extent.lo[axis]) || !std::isfinite(extent.hi[axis]) ||
-            domain[2 * axis] > domain[2 * axis + 1])
-            throw std::invalid_argument("Domain requires three finite, ordered float32 intervals");
-    }
-    return extent;
-}
-
-PositionParams make_params(const Extent &grid, const Extent &data, const Options &options) {
-    PositionParams params;
-    double ranges[3];
-    for (int axis = 0; axis < 3; ++axis)
-        ranges[axis] = double(data.hi[axis]) - data.lo[axis];
-    const double min_range = std::min({ranges[0], ranges[1], ranges[2]});
-
-    for (int axis = 0; axis < 3; ++axis) {
-        const double span = double(grid.hi[axis]) - grid.lo[axis];
-        const double range = options.eb_mode == EbMode::RelMin ? min_range : ranges[axis];
-        const double bound = options.eb_mode == EbMode::Abs ? options.eps_pos : options.eps_pos * range;
-        if (!std::isfinite(bound))
-            throw std::invalid_argument("Position error bound overflow");
-
-        params.lo[axis] = grid.lo[axis];
-        const double max_float = std::numeric_limits<float>::max();
-        float rounded = static_cast<float>(std::min(bound, max_float));
-        if (double(rounded) > bound)
-            rounded = std::nextafter(rounded, 0.0f);
-        params.bound[axis] = rounded;
-
-        const double magnitude = std::max(std::abs(double(grid.lo[axis])), std::abs(double(grid.hi[axis])));
-        const double ulp = std::ldexp(1.0, std::ilogb(std::max(magnitude, 1e-30)) - 23);
-        const double margin = bound ? std::max(0x1p-16, 2 * ulp / bound) : 1.0;
-        if (margin >= 1.0 && span == 0)
-            continue; // An exact, constant axis needs no grid.
-        if (margin >= 1.0)
-            throw std::invalid_argument("Position error bound is too small for the grid");
-        const float step = static_cast<float>(std::min(2.0 * bound * (1.0 - margin), max_float));
-        if (!(step > 0))
-            throw std::invalid_argument("Position quantization step underflow");
-        const double largest_cell = std::floor(span / step) + 1;
-        if (largest_cell >= cell_limit)
-            throw std::invalid_argument("Position grid exceeds 21 bits per axis");
-
-        params.step[axis] = step;
-        params.inv[axis] = static_cast<float>(1.0 / step);
-        params.cmax[axis] = static_cast<uint32_t>(largest_cell);
-    }
-    const uint64_t last_key = morton(params.cmax[0], params.cmax[1], params.cmax[2]);
-    params.bits = 64 - __builtin_clzll(last_key | 1);
-    return params;
-}
-
-__device__ float reconstruct(uint32_t cell, PositionParams params, int axis) {
-    return params.step[axis] == 0 ? params.lo[axis] :
-           __fmaf_rn(static_cast<float>(cell) + 0.5f, params.step[axis], params.lo[axis]);
-}
-
-__device__ bool within_bound(float value, uint32_t cell, PositionParams params, int axis) {
-    return fabs(double(value) - reconstruct(cell, params, axis)) <= params.bound[axis];
-}
-
-__device__ uint32_t quantize(float value, float domain_hi, PositionParams params, int axis,
-                             bool &valid) {
-    if (!isfinite(value) || value < params.lo[axis] || value > domain_hi) {
-        valid = false;
-        return 0;
-    }
-    if (params.step[axis] == 0)
-        return 0;
-
-    const float relative = value - params.lo[axis];
-    const float position = isfinite(relative) && isfinite(params.inv[axis]) ?
-        __fmaf_rn(relative, params.inv[axis], 0.0f) :
-        static_cast<float>((double(value) - params.lo[axis]) / params.step[axis]);
-    const uint32_t cell = __float2uint_rd(fminf(position, float(params.cmax[axis])));
-    if (within_bound(value, cell, params, axis))
-        return cell;
-    if (cell > 0 && within_bound(value, cell - 1, params, axis))
-        return cell - 1;
-    if (cell < params.cmax[axis] && within_bound(value, cell + 1, params, axis))
-        return cell + 1;
-    valid = false;
-    return cell;
-}
-
-template<class Key>
-__global__ void quantize_kernel(Axes<const float> xyz, uint32_t n, Extent grid, PositionParams params,
-                                Key *keys, uint32_t *bad_input) {
-    for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x) {
-        bool valid = true;
-        uint32_t cell[3];
-        for (int axis = 0; axis < 3; ++axis)
-            cell[axis] = quantize(xyz.data[axis][i], grid.hi[axis], params, axis, valid);
-        if (!valid)
-            atomicExch(bad_input, 1u);
-        keys[i] = morton(cell[0], cell[1], cell[2]);
-    }
-}
 
 template<class Key>
 struct CellDelta {
@@ -234,42 +27,6 @@ struct CountMinusOne {
     __device__ uint32_t operator()(uint32_t i) const { return counts[i] - 1; }
 };
 
-struct WordCount {
-    __host__ __device__ uint64_t operator()(uint32_t count) const { return count; }
-};
-
-template<class T, class Source>
-Stream encode_stream(Source source) {
-    const uint32_t blocks = superblocks(source.count);
-    Stream stream;
-    stream.codes.resize(size_t(blocks) * codes_per_superblock);
-    stream.sizes.resize(blocks);
-    DeviceBuffer<uint8_t> codes(stream.codes.size());
-    DeviceBuffer<uint32_t> sizes(blocks + 1);
-    DeviceBuffer<uint64_t> offsets(blocks + 1);
-
-    plan_stream<T><<<blocks, superblock>>>(source, codes.get(), sizes.get());
-    cuda_check(cudaGetLastError());
-    cuda_check(cudaMemset(sizes.get() + blocks, 0, sizeof(uint32_t)));
-    auto word_counts = thrust::make_transform_iterator(sizes.get(), WordCount{});
-    with_cub_storage([&](void *temp, size_t &bytes) {
-        return cub::DeviceScan::ExclusiveSum(temp, bytes, word_counts, offsets.get(), blocks + 1);
-    });
-
-    uint64_t words;
-    cuda_check(cudaMemcpy(&words, offsets.get() + blocks, sizeof(words), cudaMemcpyDeviceToHost));
-    stream.words.resize(words);
-    DeviceBuffer<uint32_t> payload(words);
-    write_stream<T><<<blocks, superblock>>>(source, codes.get(), offsets.get(), payload.get());
-    cuda_check(cudaGetLastError());
-    payload.download(stream.words.data(), words);
-    codes.download(stream.codes.data(), stream.codes.size());
-    std::vector<uint32_t> word_sizes(blocks);
-    sizes.download(word_sizes.data(), blocks);
-    std::copy(word_sizes.begin(), word_sizes.end(), stream.sizes.begin());
-    return stream;
-}
-
 __global__ void run_totals(const uint32_t *counts, uint32_t runs, uint32_t *totals) {
     using Reduce = cub::BlockReduce<uint32_t, superblock>;
     __shared__ typename Reduce::TempStorage storage;
@@ -279,31 +36,104 @@ __global__ void run_totals(const uint32_t *counts, uint32_t runs, uint32_t *tota
         totals[blockIdx.x] = sum;
 }
 
-template<class Key>
-PositionChunk encode_chunk(Axes<const float> xyz, uint32_t n, Extent grid, PositionParams params) {
-    DeviceBuffer<Key> keys_a(n), keys_b(n);
-    DeviceBuffer<uint32_t> error(1), device_runs(1);
-    cuda_check(cudaMemset(error.get(), 0, sizeof(uint32_t)));
-    quantize_kernel<<<grid_size(n), threads>>>(xyz, n, grid, params, keys_a.get(), error.get());
-    cuda_check(cudaGetLastError());
-    uint32_t bad;
-    error.download(&bad, 1);
-    if (bad)
-        throw std::invalid_argument("A position is nonfinite, outside the domain, or cannot meet the requested bound");
+__global__ void make_row_ids(uint32_t n, uint32_t *rows) {
+    for (uint32_t row = blockIdx.x * blockDim.x + threadIdx.x; row < n; row += blockDim.x * gridDim.x)
+        rows[row] = row;
+}
 
-    cub::DoubleBuffer<Key> keys(keys_a.get(), keys_b.get());
+template<class Key>
+void sort_pairs(cub::DoubleBuffer<Key> &keys, cub::DoubleBuffer<uint32_t> &rows, uint32_t n,
+                int key_bits) {
+    make_row_ids<<<grid_size(n), threads>>>(n, rows.Current());
+    cuda_check(cudaGetLastError());
     with_cub_storage([&](void *temp, size_t &bytes) {
-        return cub::DeviceRadixSort::SortKeys(temp, bytes, keys, n, 0, params.bits);
+        return cub::DeviceRadixSort::SortPairs(temp, bytes, keys, rows, n, 0, key_bits);
     });
-    DeviceBuffer<uint32_t> counts(n);
+}
+
+struct CellKey {
+    int shift;
+
+    template<class Key>
+    __host__ __device__ Key operator()(Key key) const { return key >> shift; }
+};
+
+__global__ void exception_sizes(const uint8_t *masks, const uint32_t *sorted_rows, uint32_t n,
+                                uint32_t *counts) {
+    for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x)
+        counts[i] = __popc(masks[sorted_rows[i]]);
+}
+
+__global__ void collect_exceptions(Channels<const float> input, const uint8_t *masks,
+                                   const uint32_t *sorted_rows, const uint32_t *offsets,
+                                   uint32_t n, Exception *output) {
+    for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x) {
+        const uint32_t row = sorted_rows[i];
+        uint32_t mask = masks[row];
+        uint32_t j = offsets[i];
+        while (mask) {
+            const uint8_t field = __ffs(mask) - 1;
+            output[j++] = {i, field, input.data[field][row]};
+            mask &= mask - 1;
+        }
+    }
+}
+
+std::vector<Exception> encode_exceptions(Channels<const float> input, const uint8_t *masks,
+                                         const uint32_t *sorted_rows, uint32_t n) {
+    DeviceBuffer<uint32_t> offsets(size_t(n) + 1);
+    cuda_check(cudaMemset(offsets.get(), 0, sizeof(uint32_t)));
+    uint32_t *counts = offsets.get() + 1;
+    exception_sizes<<<grid_size(n), threads>>>(masks, sorted_rows, n, counts);
+    cuda_check(cudaGetLastError());
     with_cub_storage([&](void *temp, size_t &bytes) {
-        return cub::DeviceRunLengthEncode::Encode(temp, bytes, keys.Current(), keys.Alternate(),
+        return cub::DeviceScan::InclusiveSum(temp, bytes, counts, counts, n);
+    });
+    uint32_t count;
+    cuda_check(cudaMemcpy(&count, offsets.get() + n, sizeof(count), cudaMemcpyDeviceToHost));
+    DeviceBuffer<Exception> device(count);
+    collect_exceptions<<<grid_size(n), threads>>>(input, masks, sorted_rows, offsets.get(), n, device.get());
+    cuda_check(cudaGetLastError());
+    std::vector<Exception> exceptions(count);
+    device.download(exceptions.data(), count);
+    return exceptions;
+}
+
+template<class Key>
+Chunk encode_chunk(Channels<const float> input, uint32_t n, Extent grid, PositionParams position,
+                   VelocityParams velocity) {
+    Chunk chunk;
+    chunk.n = n;
+    chunk.position = position;
+    chunk.velocity = velocity;
+    if (velocity.bits)
+        chunk.scheme = velocity.shift ? Scheme::Lorenzo : Scheme::Multiset;
+
+    DeviceBuffer<Key> keys_a(n), keys_b(n);
+    DeviceBuffer<uint8_t> exception_masks(n);
+    const uint32_t status = make_keys(input, n, grid, position, velocity, keys_a.get(),
+                                      exception_masks.get());
+    const bool has_exceptions = status & needs_exceptions;
+    // Stable row IDs locate raw values after the sort and carry L-scheme velocities.
+    const bool sort_row_ids = has_exceptions || chunk.scheme == Scheme::Lorenzo;
+    DeviceBuffer<uint32_t> rows_a(sort_row_ids ? n : 0), rows_b(sort_row_ids ? n : 0);
+    cub::DoubleBuffer<Key> keys(keys_a.get(), keys_b.get());
+    cub::DoubleBuffer<uint32_t> rows(rows_a.get(), rows_b.get());
+    const int key_bits = position.bits + velocity.key_bits;
+    if (sort_row_ids) {
+        sort_pairs(keys, rows, n, key_bits);
+    } else {
+        with_cub_storage([&](void *temp, size_t &bytes) {
+            return cub::DeviceRadixSort::SortKeys(temp, bytes, keys, n, 0, key_bits);
+        });
+    }
+
+    DeviceBuffer<uint32_t> counts(n), device_runs(1);
+    auto cell_keys = thrust::make_transform_iterator(keys.Current(), CellKey{velocity.key_bits});
+    with_cub_storage([&](void *temp, size_t &bytes) {
+        return cub::DeviceRunLengthEncode::Encode(temp, bytes, cell_keys, keys.Alternate(),
                                                   counts.get(), device_runs.get(), n);
     });
-
-    PositionChunk chunk;
-    chunk.n = n;
-    chunk.params = params;
     device_runs.download(&chunk.runs, 1);
 
     const uint32_t blocks = superblocks(chunk.runs);
@@ -313,41 +143,27 @@ PositionChunk encode_chunk(Axes<const float> xyz, uint32_t n, Extent grid, Posit
     chunk.totals.resize(blocks);
     totals.download(chunk.totals.data(), blocks);
 
-    const uint64_t mask = (1ull << params.bits) - 1;
+    const uint64_t mask = (1ull << position.bits) - 1;
     chunk.cells = encode_stream<uint64_t>(CellDelta<Key>{keys.Alternate(), chunk.runs, mask});
     chunk.counts = encode_stream<uint32_t>(CountMinusOne{counts.get(), chunk.runs});
+
+    if (chunk.scheme == Scheme::Multiset) {
+        if (velocity.key_bits <= 32)
+            encode_multiset<Key, uint32_t>(chunk, keys.Current());
+        else
+            encode_multiset<Key, uint64_t>(chunk, keys.Current());
+    } else if (chunk.scheme == Scheme::Lorenzo) {
+        encode_lorenzo(chunk, input.group(3), rows.Current());
+    }
+    if (has_exceptions)
+        chunk.exceptions = encode_exceptions(input, exception_masks.get(), rows.Current(), n);
     return chunk;
 }
 
-template<class T>
-std::vector<uint64_t> offsets(const std::vector<T> &sizes) {
-    std::vector<uint64_t> result(sizes.size() + 1);
-    for (size_t i = 0; i < sizes.size(); ++i)
-        result[i + 1] = result[i] + sizes[i];
-    return result;
-}
-
-class UploadedStream {
-public:
-    explicit UploadedStream(const Stream &stream)
-        : codes_(stream.codes.size()), offsets_(stream.sizes.size() + 1), words_(stream.words.size()) {
-        const auto word_offsets = offsets(stream.sizes);
-        codes_.upload(stream.codes.data(), stream.codes.size());
-        offsets_.upload(word_offsets.data(), word_offsets.size());
-        words_.upload(stream.words.data(), stream.words.size());
-    }
-
-    StreamView view() const { return {codes_.get(), offsets_.get(), words_.get()}; }
-
-private:
-    DeviceBuffer<uint8_t> codes_;
-    DeviceBuffer<uint64_t> offsets_;
-    DeviceBuffer<uint32_t> words_;
-};
-
 __global__ void __launch_bounds__(superblock)
 decode_positions(StreamView cells, StreamView counts, const uint64_t *particle_offsets,
-                 uint32_t runs, PositionParams params, Axes<float> xyz, uint32_t *error) {
+                 uint32_t runs, PositionParams params, Axes<float> xyz, uint32_t *run_starts,
+                 uint32_t *error) {
     __shared__ GolombShared shared;
     using Scan = cub::BlockScan<unsigned long long, superblock>;
     __shared__ typename Scan::TempStorage scan;
@@ -377,7 +193,7 @@ decode_positions(StreamView cells, StreamView counts, const uint64_t *particle_o
     bool invalid_cell = false;
     for (int axis = 0; axis < 3; ++axis) {
         const uint32_t cell = compact_bits(key >> axis);
-        invalid_cell |= cell > params.cmax[axis] || !isfinite(reconstruct(cell, params, axis));
+        invalid_cell |= cell > params.cmax[axis] || !isfinite(reconstruct_position(cell, params, axis));
     }
     if (__syncthreads_or(valid && invalid_cell) || total != expected) {
         if (threadIdx.x == 0)
@@ -398,39 +214,174 @@ decode_positions(StreamView cells, StreamView counts, const uint64_t *particle_o
             else
                 lo = mid + 1;
         }
+        const uint64_t row = base + i;
         for (int axis = 0; axis < 3; ++axis)
-            xyz.data[axis][base + i] = reconstruct(compact_bits(keys[lo] >> axis), params, axis);
+            xyz.data[axis][row] = reconstruct_position(compact_bits(keys[lo] >> axis), params, axis);
+        if (run_starts && i == (lo ? ends[lo - 1] : 0))
+            atomicOr(run_starts + row / 32, 1u << (row & 31));
     }
 }
 
-void decode_chunk(const PositionChunk &chunk, float *out[6], bool on_device) {
-    const UploadedStream cells(chunk.cells), counts(chunk.counts);
+__global__ void apply_exceptions(const Exception *exceptions, uint32_t count, Channels<float> output) {
+    for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < count; i += blockDim.x * gridDim.x) {
+        const Exception patch = exceptions[i];
+        output.data[patch.field][patch.row] = patch.value;
+    }
+}
+
+__global__ void verify_rows(Channels<const float> original, Channels<float> output, uint32_t n,
+                            const uint32_t *sorted_rows, PositionParams position, VelocityParams velocity,
+                            uint32_t *first_bad) {
+    for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x) {
+        const uint32_t row = sorted_rows[i];
+        const int channels = velocity.bits ? 6 : 3;
+        for (int axis = 0; axis < channels; ++axis) {
+            const double difference = fabs(double(original.data[axis][row]) - output.data[axis][i]);
+            const float bound = axis < 3 ? position.bound[axis] : velocity.bound[axis - 3];
+            if (!(difference <= bound))
+                atomicMin(first_bad, i * 6 + axis);
+        }
+    }
+}
+
+template<class Key>
+void verify_chunk(const Chunk &chunk, Channels<const float> original, Channels<float> output) {
+    PositionParams position = chunk.position;
+    VelocityParams velocity = chunk.velocity;
+    Extent extent;
+    for (int axis = 0; axis < 3; ++axis) {
+        extent.hi[axis] = std::numeric_limits<float>::max();
+        if (position.step[axis])
+            position.inv[axis] = static_cast<float>(1.0 / position.step[axis]);
+        if (velocity.step[axis])
+            velocity.inv[axis] = static_cast<float>(1.0 / velocity.step[axis]);
+    }
+    DeviceBuffer<Key> keys_a(chunk.n), keys_b(chunk.n);
+    DeviceBuffer<uint32_t> rows_a(chunk.n), rows_b(chunk.n), first_bad(1);
+    make_keys(original, chunk.n, extent, position, velocity, keys_a.get(), nullptr);
+    cub::DoubleBuffer<Key> keys(keys_a.get(), keys_b.get());
+    cub::DoubleBuffer<uint32_t> rows(rows_a.get(), rows_b.get());
+    sort_pairs(keys, rows, chunk.n, position.bits + velocity.key_bits);
+
+    cuda_check(cudaMemset(first_bad.get(), 0xff, sizeof(uint32_t)));
+    verify_rows<<<grid_size(chunk.n), threads>>>(original, output, chunk.n, rows.Current(),
+                                                 position, velocity, first_bad.get());
+    cuda_check(cudaGetLastError());
+    uint32_t failure;
+    first_bad.download(&failure, 1);
+    if (failure != UINT32_MAX) {
+        const char *names[] = {"x", "y", "z", "vx", "vy", "vz"};
+        throw std::runtime_error("Verification failed at chunk row " + std::to_string(failure / 6) +
+                                 " in field " + names[failure % 6]);
+    }
+}
+
+void decode_chunk(const Chunk &chunk, Channels<float> output, bool on_device,
+                  const Channels<const float> *original) {
+    const bool multiset = chunk.scheme == Scheme::Multiset;
+    const int channels = chunk.scheme == Scheme::Position ? 3 : 6;
+    DeviceBuffer<uint32_t> flags(multiset ? (chunk.n + 31) / 32 : 0);
+    if (multiset)
+        cuda_check(cudaMemset(flags.get(), 0, size_t((chunk.n + 31) / 32) * sizeof(uint32_t)));
+
     const auto particle_offsets = offsets(chunk.totals);
     DeviceBuffer<uint64_t> particle_starts(particle_offsets.size());
     particle_starts.upload(particle_offsets.data(), particle_offsets.size());
-    DeviceBuffer<float> device_output(on_device ? 0 : size_t(chunk.n) * 3);
-    Axes<float> xyz;
-    for (int axis = 0; axis < 3; ++axis)
-        xyz.data[axis] = on_device ? out[axis] : device_output.get() + size_t(chunk.n) * axis;
+    DeviceBuffer<float> device_output(on_device ? 0 : size_t(chunk.n) * channels);
+    Channels<float> decoded = output;
+    if (!on_device) {
+        for (int axis = 0; axis < channels; ++axis)
+            decoded.data[axis] = device_output.get() + size_t(chunk.n) * axis;
+    }
     DeviceBuffer<uint32_t> error(1);
     cuda_check(cudaMemset(error.get(), 0, sizeof(uint32_t)));
-    decode_positions<<<chunk.totals.size(), superblock>>>(cells.view(), counts.view(), particle_starts.get(),
-                                                          chunk.runs, chunk.params, xyz, error.get());
-    cuda_check(cudaGetLastError());
-    uint32_t bad;
-    error.download(&bad, 1);
-    if (bad)
-        throw std::runtime_error("Invalid HPZ file: malformed position stream");
+    {
+        const UploadedStream cells(chunk.cells), counts(chunk.counts);
+        decode_positions<<<chunk.totals.size(), superblock>>>(cells.view(), counts.view(), particle_starts.get(),
+                                                              chunk.runs, chunk.position, decoded.group(0),
+                                                              flags.get(), error.get());
+        cuda_check(cudaGetLastError());
+        check_decode_error(error, "Invalid HPZ file: malformed position stream");
+    }
+    if (multiset) {
+        if (chunk.velocity.key_bits <= 32)
+            decode_multiset<uint32_t>(chunk, RunStarts{flags.get()}, decoded.group(3), error);
+        else
+            decode_multiset<uint64_t>(chunk, RunStarts{flags.get()}, decoded.group(3), error);
+    } else if (chunk.scheme == Scheme::Lorenzo) {
+        decode_lorenzo(chunk, decoded.group(3), error.get());
+    }
+    if (channels == 6)
+        check_decode_error(error, "Invalid HPZ file: malformed velocity stream");
+
+    if (!chunk.exceptions.empty()) {
+        const uint32_t count = static_cast<uint32_t>(chunk.exceptions.size());
+        DeviceBuffer<Exception> exceptions(count);
+        exceptions.upload(chunk.exceptions.data(), count);
+        apply_exceptions<<<grid_size(count), threads>>>(exceptions.get(), count, decoded);
+        cuda_check(cudaGetLastError());
+        cuda_check(cudaStreamSynchronize(nullptr));
+    }
+
+    if (original) {
+        if (chunk.position.bits + chunk.velocity.key_bits <= 32)
+            verify_chunk<uint32_t>(chunk, *original, decoded);
+        else
+            verify_chunk<uint64_t>(chunk, *original, decoded);
+    }
 
     if (!on_device) {
-        for (int axis = 0; axis < 3; ++axis)
-            cuda_check(cudaMemcpy(out[axis], xyz.data[axis], size_t(chunk.n) * sizeof(float), cudaMemcpyDeviceToHost));
+        for (int axis = 0; axis < channels; ++axis) {
+            cuda_check(cudaMemcpy(output.data[axis], decoded.data[axis], size_t(chunk.n) * sizeof(float),
+                                  cudaMemcpyDeviceToHost));
+        }
     }
 }
 
-void validate_outputs(float *out[6]) {
-    if (!out || !out[0] || !out[1] || !out[2])
-        throw std::invalid_argument("Three position output arrays are required");
+void validate_inputs(const Fields &fields, int channels) {
+    if (!fields.x || !fields.y || !fields.z || (channels == 6 && (!fields.vx || !fields.vy || !fields.vz)))
+        throw std::invalid_argument(channels == 3 ? "Three position input arrays are required" :
+                                                   "Three position and three velocity input arrays are required");
+}
+
+Channels<float> output_channels(float *out[6], int channels, size_t offset) {
+    if (!out)
+        throw std::invalid_argument("Particle output arrays are required");
+    Channels<float> result;
+    for (int axis = 0; axis < channels; ++axis) {
+        if (!out[axis])
+            throw std::invalid_argument("An output array is missing for a particle field");
+        result.data[axis] = out[axis] + offset;
+    }
+    return result;
+}
+
+void decompress_all(const uint8_t *buf, size_t len, float *out[6], bool on_device,
+                    const Fields *original) {
+    const Directory directory = read_directory(buf, len);
+    if (original && original->n != directory.particles)
+        throw std::invalid_argument("Original particle count differs from the HPZ file");
+    if (!directory.particles)
+        return;
+    if (directory.particles > SIZE_MAX / sizeof(float))
+        throw std::invalid_argument("Particle count exceeds the supported output size");
+    const int channels = directory.positions_only ? 3 : 6;
+    if (original)
+        validate_inputs(*original, channels);
+
+    size_t offset = 0;
+    for (const ChunkEntry &entry : directory.chunks) {
+        const auto chunk = read_chunk(buf, entry, directory.positions_only);
+        const Channels<float> output = output_channels(out, channels, offset);
+        if (original) {
+            const InputChunk input(*original, offset, chunk.n, channels);
+            const auto view = input.view();
+            decode_chunk(chunk, output, on_device, &view);
+        } else {
+            decode_chunk(chunk, output, on_device, nullptr);
+        }
+        offset += entry.n;
+    }
 }
 
 } // namespace
@@ -440,56 +391,58 @@ namespace hpz {
 
 std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
     using namespace detail;
-    if (!options.positions_only || options.mode != Mode::High || options.store_order)
-        throw std::invalid_argument("M1 supports positions-only HIGH compression");
+    if (options.mode != Mode::High || options.store_order)
+        throw std::invalid_argument("HPZ currently supports HIGH compression in codec order");
     if (options.eb_mode != EbMode::Abs && options.eb_mode != EbMode::Rel && options.eb_mode != EbMode::RelMin)
         throw std::invalid_argument("Unknown error-bound mode");
-    if (!std::isfinite(options.eps_pos) || options.eps_pos < 0)
-        throw std::invalid_argument("Position error bound must be finite and nonnegative");
+    if (!std::isfinite(options.eps_pos) || options.eps_pos < 0 ||
+        (!options.positions_only && (!std::isfinite(options.eps_vel) || options.eps_vel < 0)))
+        throw std::invalid_argument("Particle error bounds must be finite and nonnegative");
     if (options.chunk < min_chunk || options.chunk > max_chunk)
         throw std::invalid_argument("Chunk size must be in [1048576, 268435456]");
     const uint64_t chunks = fields.n / options.chunk + (fields.n % options.chunk != 0);
     if (chunks > UINT32_MAX || fields.n > SIZE_MAX / sizeof(float))
         throw std::invalid_argument("Particle count exceeds the supported range");
 
-    const auto domain = options.domain ? std::optional<Extent>(domain_extent(*options.domain)) : std::nullopt;
+    Extent domain;
+    if (options.domain)
+        apply_domain(domain, *options.domain);
     auto file = begin_file(options, fields.n, static_cast<uint32_t>(chunks));
     if (!fields.n)
         return file;
-    if (!fields.x || !fields.y || !fields.z)
-        throw std::invalid_argument("Three position input arrays are required");
+    const int channels = options.positions_only ? 3 : 6;
+    validate_inputs(fields, channels);
 
     const DeviceGuard device(options.device);
-    const Extent measured = domain && options.eb_mode == EbMode::Abs ? *domain : measure_extent(fields, options.chunk);
-    const Extent grid = domain.value_or(measured);
-    const PositionParams params = make_params(grid, measured, options);
+    const bool skip_positions = options.domain && options.eb_mode == EbMode::Abs;
+    const Extent measured = measure_extent(fields, options.chunk, skip_positions ? 3 : 0, channels);
+    Extent grid = measured;
+    if (options.domain) {
+        std::copy_n(domain.lo, 3, grid.lo);
+        std::copy_n(domain.hi, 3, grid.hi);
+    }
+    const auto pos_bounds = field_bounds(measured, 0, options.eb_mode, options.eps_pos);
+    const PositionParams position = make_position_params(grid, pos_bounds);
+    VelocityParams velocity;
+    if (!options.positions_only) {
+        const auto vel_bounds = field_bounds(measured, 3, options.eb_mode, options.eps_vel);
+        velocity = make_velocity_params(measured, vel_bounds, position.bits);
+    }
+
     for (uint32_t i = 0; i < chunks; ++i) {
         const uint64_t offset = uint64_t(i) * options.chunk;
         const uint32_t n = std::min<uint64_t>(options.chunk, fields.n - offset);
-        const InputChunk input(fields, offset, n);
-        const PositionChunk chunk = params.bits <= 32 ?
-            encode_chunk<uint32_t>(input.axes, n, grid, params) :
-            encode_chunk<uint64_t>(input.axes, n, grid, params);
+        const InputChunk input(fields, offset, n, channels);
+        const Chunk chunk = position.bits + velocity.key_bits <= 32 ?
+            encode_chunk<uint32_t>(input.view(), n, grid, position, velocity) :
+            encode_chunk<uint64_t>(input.view(), n, grid, position, velocity);
         append_chunk(file, i, chunk);
     }
     return file;
 }
 
 void decompress(const uint8_t *buf, size_t len, float *out[6], bool out_on_device) {
-    using namespace detail;
-    const Directory directory = read_directory(buf, len);
-    if (!directory.particles)
-        return;
-    if (directory.particles > SIZE_MAX / sizeof(float))
-        throw std::invalid_argument("Particle count exceeds the supported output size");
-    validate_outputs(out);
-    size_t offset = 0;
-    for (const ChunkEntry &entry : directory.chunks) {
-        const auto chunk = read_chunk(buf, entry);
-        float *xyz[6] = {out[0] + offset, out[1] + offset, out[2] + offset};
-        decode_chunk(chunk, xyz, out_on_device);
-        offset += entry.n;
-    }
+    detail::decompress_all(buf, len, out, out_on_device, nullptr);
 }
 
 size_t decompress_chunk(const uint8_t *buf, size_t len, uint32_t index, float *out[6]) {
@@ -497,10 +450,14 @@ size_t decompress_chunk(const uint8_t *buf, size_t len, uint32_t index, float *o
     const Directory directory = read_directory(buf, len);
     if (index >= directory.chunks.size())
         throw std::out_of_range("Chunk index is outside the HPZ file");
-    validate_outputs(out);
-    const auto chunk = read_chunk(buf, directory.chunks[index]);
-    decode_chunk(chunk, out, false);
+    const auto chunk = read_chunk(buf, directory.chunks[index], directory.positions_only);
+    const int channels = directory.positions_only ? 3 : 6;
+    decode_chunk(chunk, output_channels(out, channels, 0), false, nullptr);
     return chunk.n;
+}
+
+void decompress_verified(const uint8_t *buf, size_t len, const Fields &original, float *out[6]) {
+    detail::decompress_all(buf, len, out, false, &original);
 }
 
 } // namespace hpz

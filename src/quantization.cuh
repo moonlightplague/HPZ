@@ -1,0 +1,292 @@
+#pragma once
+
+#include "cuda_util.cuh"
+#include "velocity_quantization.cuh"
+
+#include <cub/block/block_reduce.cuh>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
+
+namespace hpz::detail {
+
+struct Extent {
+    float lo[6]{}, hi[6]{};
+};
+
+class InputChunk {
+public:
+    InputChunk(const Fields &fields, uint64_t offset, uint32_t count, int channels)
+        : storage_(fields.on_device ? 0 : size_t(count) * channels) {
+        const float *input[] = {fields.x, fields.y, fields.z, fields.vx, fields.vy, fields.vz};
+        for (int axis = 0; axis < channels; ++axis) {
+            const float *source = input[axis] + offset;
+            if (fields.on_device) {
+                fields_.data[axis] = source;
+            } else {
+                float *dest = storage_.get() + size_t(count) * axis;
+                cuda_check(cudaMemcpy(dest, source, size_t(count) * sizeof(float), cudaMemcpyHostToDevice));
+                fields_.data[axis] = dest;
+            }
+        }
+    }
+
+    Channels<const float> view() const { return fields_; }
+
+private:
+    Channels<const float> fields_;
+    DeviceBuffer<float> storage_;
+};
+
+__device__ inline uint32_t ordered_bits(float value) {
+    const uint32_t bits = __float_as_uint(value);
+    return bits & 0x80000000u ? ~bits : bits | 0x80000000u;
+}
+
+inline float ordered_float(uint32_t ordered) {
+    const uint32_t bits = ordered & 0x80000000u ? ordered & 0x7fffffffu : ~ordered;
+    float value;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+__global__ void range_kernel(Channels<const float> input, uint32_t n, int first, int channels,
+                             uint32_t *range) {
+    using Reduce = cub::BlockReduce<uint32_t, threads>;
+    __shared__ typename Reduce::TempStorage storage;
+    for (int axis = first; axis < channels; ++axis) {
+        uint32_t lo = UINT32_MAX;
+        uint32_t hi = 0;
+        for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x) {
+            const uint32_t ordered = ordered_bits(input.data[axis][i]);
+            lo = min(lo, ordered);
+            hi = max(hi, ordered);
+        }
+        const uint32_t block_lo = Reduce(storage).Reduce(lo, cub::Min());
+        __syncthreads();
+        const uint32_t block_hi = Reduce(storage).Reduce(hi, cub::Max());
+        if (threadIdx.x == 0) {
+            atomicMin(range + 2 * axis, block_lo);
+            atomicMax(range + 2 * axis + 1, block_hi);
+        }
+        __syncthreads();
+    }
+}
+
+inline Extent measure_extent(const Fields &fields, uint32_t chunk_size, int first, int channels) {
+    Extent extent;
+    if (first == channels)
+        return extent;
+    uint32_t range[12] = {UINT32_MAX, 0, UINT32_MAX, 0, UINT32_MAX, 0,
+                          UINT32_MAX, 0, UINT32_MAX, 0, UINT32_MAX, 0};
+    DeviceBuffer<uint32_t> device_range(12);
+    device_range.upload(range, 12);
+    for (uint64_t offset = 0; offset < fields.n; offset += chunk_size) {
+        const uint32_t n = std::min<uint64_t>(fields.n - offset, chunk_size);
+        const InputChunk input(fields, offset, n, channels);
+        range_kernel<<<grid_size(n), threads>>>(input.view(), n, first, channels, device_range.get());
+        cuda_check(cudaGetLastError());
+    }
+    device_range.download(range, 12);
+    for (int axis = first; axis < channels; ++axis) {
+        extent.lo[axis] = ordered_float(range[2 * axis]);
+        extent.hi[axis] = ordered_float(range[2 * axis + 1]);
+        if (!std::isfinite(extent.lo[axis]) || !std::isfinite(extent.hi[axis]))
+            throw std::invalid_argument("Particle fields must contain finite values");
+    }
+    return extent;
+}
+
+inline void apply_domain(Extent &extent, const std::array<double, 6> &domain) {
+    for (int axis = 0; axis < 3; ++axis) {
+        extent.lo[axis] = static_cast<float>(domain[2 * axis]);
+        extent.hi[axis] = static_cast<float>(domain[2 * axis + 1]);
+        if (!std::isfinite(extent.lo[axis]) || !std::isfinite(extent.hi[axis]) ||
+            domain[2 * axis] > domain[2 * axis + 1])
+            throw std::invalid_argument("Domain requires three finite, ordered float32 intervals");
+    }
+}
+
+inline std::array<double, 3> field_bounds(const Extent &data, int first, EbMode mode, double eps) {
+    std::array<double, 3> ranges;
+    for (int axis = 0; axis < 3; ++axis)
+        ranges[axis] = double(data.hi[first + axis]) - data.lo[first + axis];
+    const double minimum = *std::min_element(ranges.begin(), ranges.end());
+    std::array<double, 3> bounds;
+    for (int axis = 0; axis < 3; ++axis) {
+        bounds[axis] = mode == EbMode::Abs ? eps : eps * (mode == EbMode::RelMin ? minimum : ranges[axis]);
+        if (!std::isfinite(bounds[axis]))
+            throw std::invalid_argument("Particle error bound overflow");
+    }
+    return bounds;
+}
+
+inline float round_bound(double bound) {
+    float result = static_cast<float>(std::min(bound, double(std::numeric_limits<float>::max())));
+    if (double(result) > bound)
+        result = std::nextafter(result, 0.0f);
+    return result;
+}
+
+inline float quantization_step(double bound, float lo, float hi) {
+    if (bound == 0)
+        return 0;
+    const double magnitude = std::max(std::abs(double(lo)), std::abs(double(hi)));
+    const double ulp = std::ldexp(1.0, std::ilogb(std::max(magnitude, 1e-30)) - 23);
+    const double margin = std::max(0x1p-16, 2 * ulp / bound);
+    if (margin >= 1.0)
+        return 0;
+    return static_cast<float>(
+        std::min(2.0 * bound * (1.0 - margin), double(std::numeric_limits<float>::max())));
+}
+
+inline PositionParams make_position_params(const Extent &grid, const std::array<double, 3> &bounds) {
+    PositionParams params;
+    for (int axis = 0; axis < 3; ++axis) {
+        params.lo[axis] = grid.lo[axis];
+        params.bound[axis] = round_bound(bounds[axis]);
+        const float step = quantization_step(bounds[axis], grid.lo[axis], grid.hi[axis]);
+        if (step == 0 || !std::isfinite(std::fma(0.5f, step, grid.lo[axis])))
+            continue; // Encode on the anchor and save any off-bound values as exceptions.
+
+        const double span = double(grid.hi[axis]) - grid.lo[axis];
+        const double largest_cell = std::floor(span / step) + 1;
+        if (largest_cell >= cell_limit)
+            throw std::invalid_argument("Position grid exceeds 21 bits per axis");
+        params.step[axis] = step;
+        params.inv[axis] = static_cast<float>(1.0 / step);
+        params.cmax[axis] = static_cast<uint32_t>(largest_cell);
+    }
+    const uint64_t last_key = morton(params.cmax[0], params.cmax[1], params.cmax[2]);
+    params.bits = 64 - __builtin_clzll(last_key | 1);
+    return params;
+}
+
+inline VelocityParams make_velocity_params(const Extent &data, const std::array<double, 3> &bounds,
+                                            int position_bits) {
+    VelocityParams params;
+    params.bits = 1;
+    for (int axis = 0; axis < 3; ++axis) {
+        const float lo = data.lo[axis + 3];
+        const float hi = data.hi[axis + 3];
+        params.bound[axis] = round_bound(bounds[axis]);
+        float step = quantization_step(bounds[axis], lo, hi);
+        if (lo == hi && (step == 0 || std::abs(double(lo) / step) >= INT16_MAX - 1))
+            step = std::abs(lo); // Represent an exact constant as q = -1, 0, or 1.
+        if (step == 0)
+            continue;
+
+        const double qlo = std::floor(lo / step) - 1.0;
+        const double qhi = std::ceil(hi / step) + 1.0;
+        if (qlo < INT16_MIN || qhi > INT16_MAX)
+            throw std::invalid_argument("Velocity grid exceeds signed 16-bit quantized values");
+        params.step[axis] = step;
+        params.inv[axis] = static_cast<float>(1.0 / step);
+        params.offset[axis] = -static_cast<int32_t>(qlo);
+        const uint32_t span = static_cast<uint32_t>(qhi - qlo);
+        if (span)
+            params.bits = std::max<int>(params.bits, 32 - __builtin_clz(span));
+    }
+    const int full_bits = 3 * params.bits;
+    params.key_bits = std::min(full_bits, 64 - position_bits);
+    params.shift = full_bits - params.key_bits;
+    return params;
+}
+
+__device__ inline float reconstruct_position(uint32_t cell, PositionParams params, int axis) {
+    return params.step[axis] == 0 ? params.lo[axis] :
+           __fmaf_rn(static_cast<float>(cell) + 0.5f, params.step[axis], params.lo[axis]);
+}
+
+__device__ inline bool position_within_bound(float value, uint32_t cell, PositionParams params, int axis) {
+    return fabs(double(value) - reconstruct_position(cell, params, axis)) <= params.bound[axis];
+}
+
+__device__ inline uint32_t quantize_position(float value, PositionParams params, int axis, bool &in_bound) {
+    if (params.step[axis] == 0) {
+        in_bound = position_within_bound(value, 0, params, axis);
+        return 0;
+    }
+    const float relative = value - params.lo[axis];
+    const float position = isfinite(relative) && isfinite(params.inv[axis]) ?
+        __fmaf_rn(relative, params.inv[axis], 0.0f) :
+        static_cast<float>((double(value) - params.lo[axis]) / params.step[axis]);
+    const uint32_t cell = __float2uint_rd(fminf(position, float(params.cmax[axis])));
+    if (position_within_bound(value, cell, params, axis))
+        return cell;
+    if (cell > 0 && position_within_bound(value, cell - 1, params, axis))
+        return cell - 1;
+    if (cell < params.cmax[axis] && position_within_bound(value, cell + 1, params, axis))
+        return cell + 1;
+    in_bound = false;
+    return isfinite(reconstruct_position(cell, params, axis)) ? cell : 0;
+}
+
+constexpr uint32_t invalid_input = 1;
+constexpr uint32_t needs_exceptions = 2;
+
+template<class Key, bool HasVelocity>
+__global__ void quantize_kernel(Channels<const float> input, uint32_t n, Extent grid,
+                                PositionParams position, VelocityParams velocity, Key *keys,
+                                uint8_t *exception_masks, uint32_t *status) {
+    for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x) {
+        uint32_t cell[3]{};
+        uint8_t exceptions = 0;
+        bool invalid = false;
+        for (int axis = 0; axis < 3; ++axis) {
+            const float value = input.data[axis][i];
+            if (!isfinite(value) || value < position.lo[axis] || value > grid.hi[axis]) {
+                invalid = true;
+            } else {
+                bool in_bound = true;
+                cell[axis] = quantize_position(value, position, axis, in_bound);
+                exceptions |= (uint8_t(!in_bound) << axis);
+            }
+        }
+        uint64_t key = morton(cell[0], cell[1], cell[2]);
+        if constexpr (HasVelocity) {
+            QuantizedVelocity q{};
+            for (int axis = 0; axis < 3; ++axis) {
+                const float value = input.data[axis + 3][i];
+                if (!isfinite(value)) {
+                    invalid = true;
+                } else {
+                    bool in_bound = true;
+                    q.axes[axis] = quantize_velocity(value, velocity, axis, in_bound);
+                    exceptions |= (uint8_t(!in_bound) << (axis + 3));
+                }
+            }
+            key = (key << velocity.key_bits) | (velocity_key(q, velocity) >> velocity.shift);
+        }
+        if (invalid)
+            atomicOr(status, invalid_input);
+        if (exceptions && exception_masks)
+            atomicOr(status, needs_exceptions);
+        if (exception_masks)
+            exception_masks[i] = exceptions;
+        keys[i] = key;
+    }
+}
+
+template<class Key>
+uint32_t make_keys(Channels<const float> input, uint32_t n, Extent grid, PositionParams position,
+                   VelocityParams velocity, Key *keys, uint8_t *exception_masks) {
+    DeviceBuffer<uint32_t> status(1);
+    cuda_check(cudaMemset(status.get(), 0, sizeof(uint32_t)));
+    if (velocity.bits)
+        quantize_kernel<Key, true><<<grid_size(n), threads>>>(input, n, grid, position, velocity,
+                                                              keys, exception_masks, status.get());
+    else
+        quantize_kernel<Key, false><<<grid_size(n), threads>>>(input, n, grid, position, velocity,
+                                                               keys, exception_masks, status.get());
+    cuda_check(cudaGetLastError());
+    uint32_t result;
+    status.download(&result, 1);
+    if (result & invalid_input)
+        throw std::invalid_argument("A particle value is nonfinite or a position is outside the domain");
+    return result;
+}
+
+} // namespace hpz::detail

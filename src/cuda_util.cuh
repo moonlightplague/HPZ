@@ -8,6 +8,27 @@
 
 namespace hpz::detail {
 
+template<class T>
+struct Axes {
+    T *data[3];
+};
+
+template<class T>
+struct Channels {
+    T *data[6]{};
+
+    __host__ __device__ Axes<T> group(int first) const {
+        return {{data[first], data[first + 1], data[first + 2]}};
+    }
+};
+
+constexpr int threads = 256;
+
+inline int grid_size(uint32_t n) {
+    const uint32_t blocks = (n + threads - 1) / threads;
+    return blocks < 2048 ? blocks : 2048;
+}
+
 inline void cuda_check(cudaError_t error) {
     if (error != cudaSuccess)
         throw std::runtime_error(std::string("CUDA: ") + cudaGetErrorString(error));

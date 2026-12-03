@@ -133,7 +133,7 @@ Stream read_stream(Reader &reader, uint32_t blocks, uint64_t words, uint32_t max
 std::vector<uint8_t> begin_file(const Options &options, uint64_t n, uint32_t chunks) {
     std::vector<uint8_t> file(std::begin(magic), std::end(magic));
     put<uint16_t>(file, 1);
-    put<uint16_t>(file, positions_flag | (options.domain ? domain_flag : 0));
+    put<uint16_t>(file, (options.positions_only ? positions_flag : 0) | (options.domain ? domain_flag : 0));
     put(file, n);
     put(file, chunks);
     put(file, static_cast<uint8_t>(options.eb_mode));
@@ -145,43 +145,72 @@ std::vector<uint8_t> begin_file(const Options &options, uint64_t n, uint32_t chu
     return file;
 }
 
-void append_chunk(std::vector<uint8_t> &file, uint32_t index, const PositionChunk &chunk) {
+void append_chunk(std::vector<uint8_t> &file, uint32_t index, const Chunk &chunk) {
     const size_t start = file.size();
-    const PositionParams &params = chunk.params;
+    const PositionParams &position = chunk.position;
+    const VelocityParams &velocity = chunk.velocity;
+    const bool has_velocity = chunk.scheme != Scheme::Position;
+    const bool multiset = chunk.scheme == Scheme::Multiset;
+    const uint32_t residual_count = multiset ? chunk.segments : chunk.n;
+    const uint8_t gap_width = velocity.key_bits <= 32 ? 4 : 8;
+
     put(file, chunk.n);
     put(file, chunk.runs);
-    put<uint32_t>(file, 0); // Segments.
-    put<uint8_t>(file, 0); // POS scheme.
-    put<uint8_t>(file, params.bits <= 32 ? 4 : 8);
-    put(file, params.bits);
-    for (int i = 0; i < 5; ++i)
-        put<uint8_t>(file, 0); // Velocity widths, HIGH mode, reserved.
+    put(file, chunk.segments);
+    put(file, static_cast<uint8_t>(chunk.scheme));
+    put<uint8_t>(file, position.bits + velocity.key_bits <= 32 ? 4 : 8);
+    put(file, position.bits);
+    put(file, velocity.key_bits);
+    put(file, velocity.shift);
+    put(file, velocity.bits);
+    put<uint8_t>(file, 0); // HIGH mode.
+    put<uint8_t>(file, 0); // Reserved.
     put<uint32_t>(file, 0); // Tile.
 
-    for (float lo : params.lo)
+    for (float lo : position.lo)
         put_float(file, lo);
-    for (float step : params.step)
+    for (float step : position.step)
         put_float(file, step);
-    for (int i = 0; i < 3; ++i)
-        put_float(file, 0.0f); // Velocity steps.
-    for (float bound : params.bound)
+    for (float step : velocity.step)
+        put_float(file, step);
+    for (float bound : position.bound)
         put_float(file, bound);
-    for (int i = 0; i < 6; ++i)
-        put<uint32_t>(file, 0); // Velocity bounds and offsets.
-    for (uint32_t limit : params.cmax)
+    for (float bound : velocity.bound)
+        put_float(file, bound);
+    for (int32_t offset : velocity.offset)
+        put(file, static_cast<uint32_t>(offset));
+    for (uint32_t limit : position.cmax)
         put(file, limit);
     for (int i = 0; i < 3; ++i)
         put<uint32_t>(file, 0); // Cell bases.
-    put<uint32_t>(file, 0); // Exceptions.
-    put<uint8_t>(file, 2);
+    put(file, static_cast<uint32_t>(chunk.exceptions.size()));
+    put<uint8_t>(file, multiset ? 6 : (has_velocity ? 5 : 2));
     file.resize(start + chunk_header_size);
 
     write_stream_header(file, chunk.cells, 0, 8, chunk.runs);
     write_stream_header(file, chunk.counts, 1, 4, chunk.runs);
+    if (has_velocity) {
+        for (uint8_t axis = 0; axis < 3; ++axis)
+            write_stream_header(file, chunk.residuals[axis], axis + 2, 4, residual_count);
+    }
+    if (multiset)
+        write_stream_header(file, chunk.gaps, 5, gap_width, chunk.n - chunk.segments);
+
     write_stream(file, chunk.cells);
     write_stream(file, chunk.counts);
+    if (has_velocity) {
+        for (const Stream &stream : chunk.residuals)
+            write_stream(file, stream);
+    }
+    if (multiset)
+        write_stream(file, chunk.gaps);
     for (uint32_t total : chunk.totals)
         put(file, total);
+    for (const Exception &exception : chunk.exceptions) {
+        put(file, exception.row);
+        put(file, exception.field);
+        put_float(file, exception.value);
+    }
 
     const size_t length = file.size() - start;
     std::vector<uint8_t> entry;
@@ -200,12 +229,15 @@ Directory read_directory(const uint8_t *buf, size_t len) {
         reader.get<uint16_t>() != 1)
         invalid("magic or version");
     const uint16_t flags = reader.get<uint16_t>();
-    if (flags != positions_flag && flags != (positions_flag | domain_flag))
+    if (flags & ~(positions_flag | domain_flag))
         invalid("unsupported flags");
 
-    Directory result{reader.get<uint64_t>(), {}};
+    Directory result{reader.get<uint64_t>(), bool(flags & positions_flag), {}};
     const uint32_t chunks = reader.get<uint32_t>();
-    if (reader.get<uint8_t>() > static_cast<uint8_t>(EbMode::RelMin) || reader.get<uint8_t>() > 1)
+    const uint8_t mode = reader.get<uint8_t>();
+    const uint8_t velocity_key = reader.get<uint8_t>();
+    if (mode > static_cast<uint8_t>(EbMode::RelMin) || velocity_key > 1 ||
+        (!result.positions_only && velocity_key != 1))
         invalid("error mode or velocity key");
     reader.take(file_header_size - 22);
     if (chunks > reader.remaining() / entry_size)
@@ -231,53 +263,99 @@ Directory read_directory(const uint8_t *buf, size_t len) {
     return result;
 }
 
-PositionChunk read_chunk(const uint8_t *buf, const ChunkEntry &entry) {
+Chunk read_chunk(const uint8_t *buf, const ChunkEntry &entry, bool positions_only) {
     const uint8_t *data = buf + entry.offset;
     if (crc32_z(0, data, entry.bytes) != entry.crc)
         invalid("chunk CRC32 mismatch");
 
     Reader reader(data, entry.bytes);
-    PositionChunk chunk;
+    Chunk chunk;
     chunk.n = reader.get<uint32_t>();
     chunk.runs = reader.get<uint32_t>();
+    chunk.segments = reader.get<uint32_t>();
+    chunk.scheme = static_cast<Scheme>(reader.get<uint8_t>());
+    const bool multiset = chunk.scheme == Scheme::Multiset;
+    const bool lorenzo = chunk.scheme == Scheme::Lorenzo;
     if (chunk.n != entry.n || !chunk.runs || chunk.runs > chunk.n ||
-        reader.get<uint32_t>() != 0 || reader.get<uint8_t>() != 0)
-        invalid("position chunk header");
+        (positions_only ? chunk.scheme != Scheme::Position : !(multiset || lorenzo)) ||
+        (multiset ? (chunk.segments < superblocks(chunk.n) || chunk.segments > chunk.n) : chunk.segments != 0))
+        invalid("chunk counts or scheme");
 
+    PositionParams &position = chunk.position;
+    VelocityParams &velocity = chunk.velocity;
     const uint8_t key_bytes = reader.get<uint8_t>();
-    chunk.params.bits = reader.get<uint8_t>();
-    if (!chunk.params.bits || chunk.params.bits > 63 ||
-        key_bytes != (chunk.params.bits <= 32 ? 4 : 8) || reader.get<uint8_t>() ||
-        reader.get<uint8_t>() || reader.get<uint8_t>() || reader.get<uint8_t>())
+    position.bits = reader.get<uint8_t>();
+    velocity.key_bits = reader.get<uint8_t>();
+    velocity.shift = reader.get<uint8_t>();
+    velocity.bits = reader.get<uint8_t>();
+    const int key_bits = position.bits + velocity.key_bits;
+    if (position.bits == 0 || position.bits > 63 || key_bits > 64 ||
+        key_bytes != (key_bits <= 32 ? 4 : 8) || reader.get<uint8_t>() != 0)
         invalid("key layout or mode");
+    if (positions_only ? (velocity.bits || velocity.key_bits || velocity.shift) :
+        (velocity.bits < 1 || velocity.bits > 16 ||
+         velocity.key_bits != std::min(3 * velocity.bits, 64 - position.bits) ||
+         velocity.key_bits + velocity.shift != 3 * velocity.bits ||
+         multiset != (velocity.shift == 0)))
+        invalid("velocity key layout");
     reader.take(5); // Reserved byte and tile.
-    for (float &lo : chunk.params.lo)
+
+    for (float &lo : position.lo)
         lo = reader.f32();
-    for (float &step : chunk.params.step)
+    for (float &step : position.step)
         step = reader.f32();
-    reader.take(12); // Velocity steps.
-    for (float &bound : chunk.params.bound)
+    for (float &step : velocity.step)
+        step = reader.f32();
+    for (float &bound : position.bound)
         bound = reader.f32();
-    reader.take(24); // Velocity bounds and offsets.
-    for (uint32_t &limit : chunk.params.cmax)
+    for (float &bound : velocity.bound)
+        bound = reader.f32();
+    for (int32_t &offset : velocity.offset) {
+        const uint32_t bits = reader.get<uint32_t>();
+        std::memcpy(&offset, &bits, sizeof(offset));
+    }
+    for (uint32_t &limit : position.cmax)
         limit = reader.get<uint32_t>();
     for (int axis = 0; axis < 3; ++axis) {
-        if (!std::isfinite(chunk.params.lo[axis]) || !std::isfinite(chunk.params.step[axis]) ||
-            !(chunk.params.step[axis] >= 0) || !std::isfinite(chunk.params.bound[axis]) ||
-            !(chunk.params.bound[axis] >= 0) || chunk.params.cmax[axis] >= cell_limit ||
-            (chunk.params.step[axis] == 0 && chunk.params.cmax[axis] != 0) ||
+        if (!std::isfinite(position.lo[axis]) || !std::isfinite(position.step[axis]) ||
+            position.step[axis] < 0 || !std::isfinite(position.bound[axis]) ||
+            position.bound[axis] < 0 || position.cmax[axis] >= cell_limit ||
+            (position.step[axis] == 0 && position.cmax[axis] != 0) ||
             reader.get<uint32_t>() != 0)
             invalid("position grid");
+        if (!std::isfinite(velocity.step[axis]) || velocity.step[axis] < 0 ||
+            !std::isfinite(velocity.bound[axis]) || velocity.bound[axis] < 0 ||
+            velocity.offset[axis] < -32767 || velocity.offset[axis] > 32768)
+            invalid("velocity grid");
     }
-    if (reader.get<uint32_t>() != 0 || reader.get<uint8_t>() != 2)
-        invalid("exceptions or stream count");
+    const uint32_t fields = positions_only ? 3 : 6;
+    const uint32_t exceptions = reader.get<uint32_t>();
+    if (exceptions > fields * chunk.n || reader.get<uint8_t>() != (multiset ? 6 : (lorenzo ? 5 : 2)))
+        invalid("exception or stream count");
     reader.take(chunk_header_size - 125);
 
     const uint64_t cell_words = read_stream_header(reader, 0, 8, chunk.runs);
     const uint64_t count_words = read_stream_header(reader, 1, 4, chunk.runs);
+    const uint32_t residual_count = multiset ? chunk.segments : chunk.n;
+    uint64_t residual_words[3]{};
+    if (!positions_only) {
+        for (uint8_t axis = 0; axis < 3; ++axis)
+            residual_words[axis] = read_stream_header(reader, axis + 2, 4, residual_count);
+    }
+    const uint8_t gap_width = velocity.key_bits <= 32 ? 4 : 8;
+    const uint64_t gap_words = multiset ?
+        read_stream_header(reader, 5, gap_width, chunk.n - chunk.segments) : 0;
+
     const uint32_t blocks = superblocks(chunk.runs);
     chunk.cells = read_stream(reader, blocks, cell_words, 2 * superblock);
     chunk.counts = read_stream(reader, blocks, count_words, superblock);
+    if (!positions_only) {
+        for (int axis = 0; axis < 3; ++axis)
+            chunk.residuals[axis] = read_stream(reader, superblocks(residual_count), residual_words[axis], superblock);
+    }
+    if (multiset)
+        chunk.gaps = read_stream(reader, superblocks(chunk.n - chunk.segments), gap_words, superblock * gap_width / 4);
+
     chunk.totals.reserve(blocks);
     uint64_t total = 0;
     for (uint32_t i = 0; i < blocks; ++i) {
@@ -287,8 +365,22 @@ PositionChunk read_chunk(const uint8_t *buf, const ChunkEntry &entry) {
         total += count;
         chunk.totals.push_back(count);
     }
-    if (total != chunk.n || reader.remaining())
-        invalid("position chunk length or particle count");
+    if (total != chunk.n || reader.remaining() != size_t(exceptions) * 9)
+        invalid("chunk length or particle count");
+
+    chunk.exceptions.reserve(exceptions);
+    for (uint32_t i = 0; i < exceptions; ++i) {
+        const Exception exception{reader.get<uint32_t>(), reader.get<uint8_t>(), reader.f32()};
+        if (exception.row >= chunk.n || exception.field >= fields || !std::isfinite(exception.value))
+            invalid("exception row, field, or value");
+        if (!chunk.exceptions.empty()) {
+            const Exception &previous = chunk.exceptions.back();
+            if (exception.row < previous.row ||
+                (exception.row == previous.row && exception.field <= previous.field))
+                invalid("exception order");
+        }
+        chunk.exceptions.push_back(exception);
+    }
     return chunk;
 }
 
@@ -298,7 +390,7 @@ namespace hpz {
 
 FileInfo inspect(const uint8_t *buf, size_t len) {
     const auto directory = detail::read_directory(buf, len);
-    return {directory.particles, static_cast<uint32_t>(directory.chunks.size())};
+    return {directory.particles, static_cast<uint32_t>(directory.chunks.size()), directory.positions_only};
 }
 
 } // namespace hpz
