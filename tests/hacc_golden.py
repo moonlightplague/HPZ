@@ -1,4 +1,4 @@
-"""Check HPZ chunks against the v1 hashes and prototype position streams."""
+"""Check HPZ chunks against the v1 hashes and prototype streams."""
 
 import argparse
 import hashlib
@@ -9,7 +9,7 @@ import tempfile
 
 
 # (particles, mode, bound, v1 chunk SHA-256, prototype streams + run totals SHA-256)
-GOLDEN = (
+POSITION_GOLDEN = (
     (1_000_000, "abs", "0.25",
      "aee2ba09767bfb7177149510edaf60c853c924c0e39f90d79f1f9bb10d0e99fd",
      "b18a2b82212b49bdbc512fd3b536b808a3b83a5a1889b51deed3e445bb368ed1"),
@@ -42,43 +42,73 @@ GOLDEN = (
      "b84493d000645ebcf7bf04ba774133e36f9cf4c03e50750a2bd545515953e99d"),
 )
 
+SIX_FIELD_GOLDEN = (
+    (1_000_000, "rel", "0.01",
+     "6232c4766670bd3e88bc554a8028041df33bb609c8307fcfb7ff017cc8916104",
+     "2df69f675a89bd612d06e9b32e7390f8d7f891355a6be0943fffcfe02e9c499d"),
+    (1_000_000, "rel", "0.001",
+     "b52a4b72ebee7626f539747b55e6e061eec7fdf73ac86dd0e03a1bd3ecb51e0b",
+     "cf49e105cf75a7442103804e1adb11c97aeb7535ecf2bc04b1983fb40fedb599"),
+    (1_000_000, "rel", "0.0001",
+     "11ba8a356299084e5565b35785a67d5f1565124d4b003f649eacf1cd862d5828",
+     "5434c6ab528e41f2bb66b3053520d2b0b807ca8a576eca922ce94a75b5023b84"),
+    (4_000_000, "rel", "0.01",
+     "5ef619e1cad29157fecd3aaeae6131e53d8bd476131e61a7bab3fa601da309b7",
+     "e7943453338cee4b7b280778329ad63d1dee4c99b6563f89e31f56d7b15aa592"),
+    (4_000_000, "rel", "0.001",
+     "aec8fe81527256e7cb413e6dc65192b35811e0b8172b6880f4151eb3bdc41b09",
+     "cc80450bb24d4cbd8cd2aae53bf6c4c74ed34467576fea0ae46bb23e7ec96b8b"),
+    (4_000_000, "rel", "0.0001",
+     "dcd30c56ea1009be7ad339286f31d9572f67b637ba02389a5f80b3bae88deb43",
+     "ba7042de068d589cfd7c2fc5692eaa1a896191c5a8c9716397576c0fa734296c"),
+)
 
-def write_prefix(source, prefix, count):
+
+def write_prefix(source, prefix, count, fields):
     prefix.mkdir()
-    for name in ("xx.f32", "yy.f32", "zz.f32"):
-        path = source / name
+    for name in fields:
+        path = source / f"{name}.f32"
         with path.open("rb") as stream:
             data = stream.read(count * 4)
         if len(data) != count * 4:
             raise ValueError(f"{path} has fewer than {count} particles")
-        (prefix / name).write_bytes(data)
+        (prefix / path.name).write_bytes(data)
 
 
-def check_golden(binary, source, device):
+def check_golden(binary, source, device, six_fields):
+    cases = [(True, POSITION_GOLDEN)]
+    fields = ("xx", "yy", "zz")
+    if six_fields:
+        cases.append((False, SIX_FIELD_GOLDEN))
+        fields += ("vx", "vy", "vz")
+
     with tempfile.TemporaryDirectory(prefix="hpz-hacc-") as directory:
         work = Path(directory)
-        for count in sorted({case[0] for case in GOLDEN}):
-            write_prefix(source, work / str(count), count)
+        for count in sorted({case[0] for _, suite in cases for case in suite}):
+            write_prefix(source, work / str(count), count, fields)
 
-        output = work / "positions.hpz"
-        for count, mode, bound, expected_chunk, expected_streams in GOLDEN:
-            subprocess.run([
-                str(binary), "-x", "-i", str(work / str(count)), "-o", str(output),
-                "--pos-only", "-m", mode, "-e", bound, "--device", str(device),
-            ], check=True, stdout=subprocess.DEVNULL)
-            encoded = output.read_bytes()
-            total, chunks = struct.unpack_from("<QI", encoded, 8)
-            offset, size, rows = struct.unpack_from("<QQI", encoded, 64)
-            if (total, chunks, rows, offset + size) != (count, 1, count, len(encoded)):
-                raise ValueError("Unexpected HACC prefix directory")
-            chunk = encoded[offset:]
-            chunk_hash = hashlib.sha256(chunk).hexdigest()
-            streams = chunk[128 + 2 * 22:]
-            streams_hash = hashlib.sha256(streams).hexdigest()
-            case = f"{count:,} particles, {mode} {bound}"
-            if chunk_hash != expected_chunk or streams_hash != expected_streams:
-                raise ValueError(f"Golden mismatch for {case}: {chunk_hash}, {streams_hash}")
-            print(f"Passed {case}", flush=True)
+        output = work / "particles.hpz"
+        for positions_only, suite in cases:
+            options = ["--pos-only"] if positions_only else []
+            channels = 3 if positions_only else 6
+            for count, mode, bound, expected_chunk, expected_streams in suite:
+                subprocess.run([
+                    str(binary), "-x", "-i", str(work / str(count)), "-o", str(output),
+                    *options, "-m", mode, "-e", bound, "--device", str(device),
+                ], check=True, stdout=subprocess.DEVNULL)
+                encoded = output.read_bytes()
+                total, chunks = struct.unpack_from("<QI", encoded, 8)
+                offset, size, rows = struct.unpack_from("<QQI", encoded, 64)
+                if (total, chunks, rows, offset + size) != (count, 1, count, len(encoded)):
+                    raise ValueError("Unexpected HACC prefix directory")
+                chunk = encoded[offset:]
+                chunk_hash = hashlib.sha256(chunk).hexdigest()
+                streams = chunk[128 + chunk[124] * 22:]
+                streams_hash = hashlib.sha256(streams).hexdigest()
+                case = f"{count:,} particles, {channels} fields, {mode} {bound}"
+                if chunk_hash != expected_chunk or streams_hash != expected_streams:
+                    raise ValueError(f"Golden mismatch for {case}: {chunk_hash}, {streams_hash}")
+                print(f"Passed {case}", flush=True)
 
 
 if __name__ == "__main__":
@@ -86,5 +116,6 @@ if __name__ == "__main__":
     parser.add_argument("hpz", type=Path)
     parser.add_argument("dataset", type=Path)
     parser.add_argument("--device", type=int, default=0)
+    parser.add_argument("--six-fields", action="store_true", help="also check the six-field prefixes")
     args = parser.parse_args()
-    check_golden(args.hpz.resolve(), args.dataset, args.device)
+    check_golden(args.hpz.resolve(), args.dataset, args.device, args.six_fields)

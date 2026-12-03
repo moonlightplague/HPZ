@@ -8,3 +8,4 @@
 - Record HACC prefix hashes and document the build, CLI, and validation.
 - Add six-field HIGH compression using Hilbert velocity multisets and the
   Lorenzo fallback, with lossless exception patches and order-aware verification.
+- Record six-field HACC golden streams and the full-snapshot verification results.
