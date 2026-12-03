@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.24)
+project(hpz VERSION 0.1.0 LANGUAGES CXX CUDA)
+
+find_package(CUDAToolkit 12.8 REQUIRED)
+find_package(Threads REQUIRED)
+find_package(ZLIB 1.2.9 REQUIRED)
+
+add_library(hpz src/codec.cu src/format.cpp)
+target_include_directories(hpz PUBLIC include)
+target_compile_features(hpz PUBLIC cxx_std_17 PRIVATE cuda_std_17)
+target_link_libraries(hpz PRIVATE CUDA::cudart Threads::Threads ZLIB::ZLIB)
+
+add_executable(hpz_cli src/cli.cpp)
+set_target_properties(hpz_cli PROPERTIES OUTPUT_NAME hpz)
+target_link_libraries(hpz_cli PRIVATE hpz CUDA::cudart)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(hpz_tests tests/positions.cu)
+    target_compile_features(hpz_tests PRIVATE cuda_std_17)
+    target_link_libraries(hpz_tests PRIVATE hpz CUDA::cudart ZLIB::ZLIB)
+    add_test(NAME hpz_positions COMMAND hpz_tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/packed-k-v1.hpz")
+    set_tests_properties(hpz_positions PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+option(HPZ_BUILD_BENCHMARKS "Build the HACC benchmark with resident input and output" OFF)
+if(HPZ_BUILD_BENCHMARKS)
+    add_executable(hpz_bench benchmarks/resident.cu)
+    target_compile_features(hpz_bench PRIVATE cuda_std_17)
+    target_link_libraries(hpz_bench PRIVATE hpz CUDA::cudart)
+endif()

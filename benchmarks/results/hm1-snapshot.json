@@ -1,0 +1,14 @@
+{
+  "particles": 531441000,
+  "box_mpc_h": 121.5,
+  "redshift": 6.550993,
+  "particle_mass_msun_h": 291417000.0,
+  "snapshot": "7",
+  "nonempty_partitions": 32,
+  "box_int": 2131203619,
+  "position_export_max_rounding_mpc_h": [
+    3.814697265625e-06,
+    3.814697265625e-06,
+    3.8146972514141453e-06
+  ]
+}

@@ -1,0 +1,36 @@
+# Changelog
+
+## Unreleased
+
+- Implement positions-only HIGH compression and decompression with CUDA, strict
+  position bounds, checksummed HPZ v1 files, and random-access chunk decoding.
+- Add the C++ API, command-line tool, and GPU regression tests.
+- Record HACC prefix hashes and document the build, CLI, and validation.
+- Add six-field HIGH compression using Hilbert velocity multisets and the
+  Lorenzo fallback, with lossless exception patches and order-aware verification.
+- Record six-field HACC golden streams and the full-snapshot verification results.
+- Encode K velocities in particle-superblock slices with fused planning,
+  writing, and decoding. Continue to read packed K files from M2.
+- Vectorize GPU range and position decode and pipeline chunks across CUDA
+  streams with pinned host staging.
+- Reduce slice dispatch and residual scan overhead, reuse input buffers across
+  chunks, and document file compatibility and shared-GPU throughput.
+- Add FAST tile-local compression with fused quantization, radix sorting,
+  position coding, and K-scheme velocity planning. Add FAST v1 records,
+  tile-aware verification, and the `--fast` and `--tile` CLI options.
+- Tune the default 32-bit position tile and document full HACC validation
+  and kernel throughput.
+- Add opt-in canonical token Huffman coding for HIGH position streams and
+  K-scheme velocity gaps, with per-stream size selection and v1 compatibility.
+- Add order-aware error and storage statistics, HACC benchmark runners, and
+  power-spectrum and halo-catalog comparison tools.
+- Record the full HACC benchmark matrix, device and host throughput samples,
+  reference codec results, and power-spectrum measurements.
+- Add a cuSZp2 HACC baseline runner and record compression ratios, strict
+  per-field error checks, and CUDA-event samples for both encoding modes.
+- Export native HyperMillennium snapshots as six ID-free float32 fields and
+  generate periodic friends-of-friends halo mass catalogs for science checks.
+- Record the HM1 power spectra and paired halo mass functions, including the
+  increase in small reconstructed groups at relative `1e-3`.
+- Record the seven supported HM1 compression bounds across both modes and
+  document the signed 16-bit velocity limit at `rel-min 1e-5`.
