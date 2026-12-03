@@ -3,6 +3,7 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 
@@ -29,9 +30,95 @@ inline int grid_size(uint32_t n) {
     return blocks < 2048 ? blocks : 2048;
 }
 
+class CudaError : public std::runtime_error {
+public:
+    explicit CudaError(cudaError_t error)
+        : std::runtime_error(std::string("CUDA: ") + cudaGetErrorString(error)), code(error) {}
+
+    cudaError_t code;
+};
+
 inline void cuda_check(cudaError_t error) {
     if (error != cudaSuccess)
-        throw std::runtime_error(std::string("CUDA: ") + cudaGetErrorString(error));
+        throw CudaError(error);
+}
+
+class ExecutionStream {
+public:
+    explicit ExecutionStream(bool staged = false) : staged_(staged) {
+        cuda_check(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking));
+    }
+
+    ~ExecutionStream() {
+        cudaStreamSynchronize(stream_);
+        if (staging_)
+            cudaFreeHost(staging_);
+        cudaStreamDestroy(stream_);
+    }
+
+    ExecutionStream(const ExecutionStream &) = delete;
+    ExecutionStream &operator=(const ExecutionStream &) = delete;
+
+    cudaStream_t get() const { return stream_; }
+    bool staged() const { return staged_; }
+
+    // Callers synchronize their copy before the staging area is reused.
+    void *staging(size_t bytes) {
+        if (bytes > capacity_) {
+            if (staging_)
+                cuda_check(cudaFreeHost(staging_));
+            staging_ = nullptr;
+            capacity_ = 0;
+            cuda_check(cudaMallocHost(&staging_, bytes));
+            capacity_ = bytes;
+        }
+        return staging_;
+    }
+
+private:
+    cudaStream_t stream_{};
+    bool staged_;
+    void *staging_ = nullptr;
+    size_t capacity_ = 0;
+};
+
+inline thread_local ExecutionStream *execution_stream = nullptr;
+
+class StreamBinding {
+public:
+    explicit StreamBinding(ExecutionStream &stream) : previous_(execution_stream) { execution_stream = &stream; }
+    ~StreamBinding() { execution_stream = previous_; }
+    StreamBinding(const StreamBinding &) = delete;
+    StreamBinding &operator=(const StreamBinding &) = delete;
+
+private:
+    ExecutionStream *previous_;
+};
+
+inline cudaStream_t cuda_stream() { return execution_stream ? execution_stream->get() : nullptr; }
+
+inline void cuda_zero(void *device, size_t bytes) {
+    cuda_check(cudaMemsetAsync(device, 0, bytes, cuda_stream()));
+}
+
+inline void cuda_transfer(void *destination, const void *source, size_t bytes, cudaMemcpyKind direction) {
+    if (bytes == 0)
+        return;
+    if (!execution_stream || !execution_stream->staged() || bytes < 4096) {
+        cuda_check(cudaMemcpyAsync(destination, source, bytes, direction, cuda_stream()));
+        cuda_check(cudaStreamSynchronize(cuda_stream()));
+        return;
+    }
+    void *staging = execution_stream->staging(bytes);
+    if (direction == cudaMemcpyHostToDevice) {
+        std::memcpy(staging, source, bytes);
+        cuda_check(cudaMemcpyAsync(destination, staging, bytes, direction, cuda_stream()));
+        cuda_check(cudaStreamSynchronize(cuda_stream()));
+    } else {
+        cuda_check(cudaMemcpyAsync(staging, source, bytes, direction, cuda_stream()));
+        cuda_check(cudaStreamSynchronize(cuda_stream()));
+        std::memcpy(destination, staging, bytes);
+    }
 }
 
 class DeviceGuard {
@@ -52,14 +139,22 @@ private:
 template<class T>
 class DeviceBuffer {
 public:
-    explicit DeviceBuffer(size_t count) {
-        if (count)
-            cuda_check(cudaMalloc(&data_, count * sizeof(T)));
+    explicit DeviceBuffer(size_t count) : stream_(cuda_stream()) {
+        if (count) {
+            if (stream_)
+                cuda_check(cudaMallocAsync(&data_, count * sizeof(T), stream_));
+            else
+                cuda_check(cudaMalloc(&data_, count * sizeof(T)));
+        }
     }
 
     ~DeviceBuffer() {
-        if (data_)
-            cudaFree(data_);
+        if (data_) {
+            if (stream_)
+                cudaFreeAsync(data_, stream_);
+            else
+                cudaFree(data_);
+        }
     }
 
     DeviceBuffer(const DeviceBuffer &) = delete;
@@ -68,16 +163,15 @@ public:
     T *get() const { return data_; }
 
     void upload(const T *src, size_t count) const {
-        if (count)
-            cuda_check(cudaMemcpy(data_, src, count * sizeof(T), cudaMemcpyHostToDevice));
+        cuda_transfer(data_, src, count * sizeof(T), cudaMemcpyHostToDevice);
     }
 
     void download(T *dst, size_t count) const {
-        if (count)
-            cuda_check(cudaMemcpy(dst, data_, count * sizeof(T), cudaMemcpyDeviceToHost));
+        cuda_transfer(dst, data_, count * sizeof(T), cudaMemcpyDeviceToHost);
     }
 
 private:
+    cudaStream_t stream_;
     T *data_ = nullptr;
 };
 

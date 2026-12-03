@@ -15,14 +15,20 @@ __device__ inline float reconstruct_velocity(int32_t value, float step) {
     return __fmul_rn(static_cast<float>(value), step);
 }
 
+// The upward-rounded difference is at most a float32 bound exactly when the
+// true difference is at most that bound.
+__device__ inline bool within_float_bound(float value, float reconstructed, float bound) {
+    return __fsub_ru(fmaxf(value, reconstructed), fminf(value, reconstructed)) <= bound;
+}
+
 __device__ inline bool velocity_within_bound(float value, int32_t q, VelocityParams params, int axis) {
-    return fabs(double(value) - reconstruct_velocity(q, params.step[axis])) <= params.bound[axis];
+    return within_float_bound(value, reconstruct_velocity(q, params.step[axis]), params.bound[axis]);
 }
 
 __device__ inline int32_t quantize_velocity(float value, VelocityParams params, int axis, bool &in_bound) {
     const float step = params.step[axis];
     if (step == 0) {
-        in_bound = fabs(double(value)) <= params.bound[axis];
+        in_bound = fabsf(value) <= params.bound[axis];
         return 0;
     }
 

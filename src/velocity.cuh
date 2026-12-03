@@ -34,14 +34,14 @@ template<class Starts>
 uint32_t segment_offsets(Starts starts, uint32_t n, const DeviceBuffer<uint32_t> &offsets) {
     const uint32_t blocks = superblocks(n);
     DeviceBuffer<uint32_t> counts(blocks);
-    segment_counts<<<blocks, superblock>>>(starts, n, counts.get());
+    segment_counts<<<blocks, superblock, 0, cuda_stream()>>>(starts, n, counts.get());
     cuda_check(cudaGetLastError());
-    cuda_check(cudaMemset(offsets.get(), 0, sizeof(uint32_t)));
+    cuda_zero(offsets.get(), sizeof(uint32_t));
     with_cub_storage([&](void *temp, size_t &bytes) {
-        return cub::DeviceScan::InclusiveSum(temp, bytes, counts.get(), offsets.get() + 1, blocks);
+        return cub::DeviceScan::InclusiveSum(temp, bytes, counts.get(), offsets.get() + 1, blocks, cuda_stream());
     });
     uint32_t total;
-    cuda_check(cudaMemcpy(&total, offsets.get() + blocks, sizeof(total), cudaMemcpyDeviceToHost));
+    cuda_transfer(&total, offsets.get() + blocks, sizeof(total), cudaMemcpyDeviceToHost);
     return total;
 }
 
@@ -52,58 +52,6 @@ struct ArrayValues {
 
     __device__ T operator()(uint32_t i) const { return data[i]; }
 };
-
-template<class Key, class Gap>
-__global__ void __launch_bounds__(superblock)
-encode_segments(const Key *keys, uint32_t n, VelocityParams params, const uint32_t *starts,
-                Axes<uint32_t> residuals, Gap *gaps) {
-    using Scan = cub::BlockScan<int, superblock>;
-    __shared__ typename Scan::TempStorage scan;
-    __shared__ int32_t first_q[3][superblock];
-    const uint32_t sb = blockIdx.x;
-    const uint32_t i = sb * superblock + threadIdx.x;
-    const bool valid = i < n;
-    const KeyStarts<Key> key_starts{keys, params.key_bits};
-    const bool first = valid && (threadIdx.x == 0 || key_starts(i));
-    int rank;
-    Scan(scan).InclusiveSum(int(first), rank);
-    const uint32_t segment = rank - 1;
-    if (first) {
-        const uint64_t mask = (1ull << params.key_bits) - 1;
-        const auto q = velocity_from_key(keys[i] & mask, params);
-        for (int axis = 0; axis < 3; ++axis)
-            first_q[axis][segment] = q.axes[axis];
-    }
-    __syncthreads();
-    const uint32_t offset = starts[sb];
-    if (first) {
-        for (int axis = 0; axis < 3; ++axis) {
-            const int32_t previous = segment ? first_q[axis][segment - 1] : 0;
-            residuals.data[axis][offset + segment] = zigzag(first_q[axis][segment] - previous);
-        }
-    } else if (valid) {
-        gaps[i - offset - rank] = keys[i] - keys[i - 1];
-    }
-}
-
-template<class Key, class Gap>
-void encode_multiset(Chunk &chunk, const Key *keys) {
-    // Pack first-velocity residuals and gaps into global streams in segment order.
-    const uint32_t blocks = superblocks(chunk.n);
-    DeviceBuffer<uint32_t> starts(blocks + 1);
-    chunk.segments = segment_offsets(KeyStarts<Key>{keys, chunk.velocity.key_bits}, chunk.n, starts);
-    const uint32_t gap_count = chunk.n - chunk.segments;
-    DeviceBuffer<uint32_t> residuals(size_t(chunk.segments) * 3);
-    DeviceBuffer<Gap> gaps(gap_count);
-    Axes<uint32_t> values;
-    for (int axis = 0; axis < 3; ++axis)
-        values.data[axis] = residuals.get() + size_t(axis) * chunk.segments;
-    encode_segments<<<blocks, superblock>>>(keys, chunk.n, chunk.velocity, starts.get(), values, gaps.get());
-    cuda_check(cudaGetLastError());
-    for (int axis = 0; axis < 3; ++axis)
-        chunk.residuals[axis] = encode_stream<uint32_t>(ArrayValues<uint32_t>{values.data[axis], chunk.segments});
-    chunk.gaps = encode_stream<Gap>(ArrayValues<Gap>{gaps.get(), gap_count});
-}
 
 __global__ void gather_velocities(Axes<const float> input, uint32_t n, const uint32_t *ordered_rows,
                                   VelocityParams params, Axes<int16_t> q) {
@@ -131,7 +79,7 @@ inline void encode_lorenzo(Chunk &chunk, Axes<const float> input, const uint32_t
     Axes<int16_t> q;
     for (int axis = 0; axis < 3; ++axis)
         q.data[axis] = values.get() + size_t(axis) * chunk.n;
-    gather_velocities<<<grid_size(chunk.n), threads>>>(input, chunk.n, ordered_rows, chunk.velocity, q);
+    gather_velocities<<<grid_size(chunk.n), threads, 0, cuda_stream()>>>(input, chunk.n, ordered_rows, chunk.velocity, q);
     cuda_check(cudaGetLastError());
     for (int axis = 0; axis < 3; ++axis)
         chunk.residuals[axis] = encode_stream<uint32_t>(LorenzoResiduals{q.data[axis], chunk.n});
@@ -170,7 +118,7 @@ decode_lorenzo_axis(StreamView stream, uint32_t n, VelocityParams params, int ax
 inline void decode_lorenzo(const Chunk &chunk, Axes<float> output, uint32_t *error) {
     for (int axis = 0; axis < 3; ++axis) {
         const UploadedStream stream(chunk.residuals[axis]);
-        decode_lorenzo_axis<<<superblocks(chunk.n), superblock>>>(stream.view(), chunk.n, chunk.velocity,
+        decode_lorenzo_axis<<<superblocks(chunk.n), superblock, 0, cuda_stream()>>>(stream.view(), chunk.n, chunk.velocity,
                                                                   axis, output.data[axis], error);
         cuda_check(cudaGetLastError());
     }
@@ -259,7 +207,7 @@ void decode_multiset(const Chunk &chunk, RunStarts starts, Axes<float> output,
     decode_array(chunk.gaps, gap_count, gaps.get(), error.get());
     check_decode_error(error, "Invalid HPZ file: malformed velocity stream");
 
-    decode_segments<<<blocks, superblock>>>(starts, chunk.n, chunk.velocity, offsets.get(),
+    decode_segments<<<blocks, superblock, 0, cuda_stream()>>>(starts, chunk.n, chunk.velocity, offsets.get(),
                                              values, gaps.get(), output, error.get());
     cuda_check(cudaGetLastError());
 }

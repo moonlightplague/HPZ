@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -298,6 +300,46 @@ void lossless_exceptions() {
         check(std::memcmp(output[axis], expected[axis], n * sizeof(float)) == 0, "Position exception data");
 }
 
+void legacy_multiset(const char *path) {
+    std::ifstream fixture(path, std::ios::binary);
+    const std::vector<uint8_t> file{std::istreambuf_iterator<char>(fixture), {}};
+    check(!file.empty(), "Packed M2 fixture");
+    const float x[] = {0, 1, 2, 0.1f}, y[] = {2, 3, 4, 2.1f}, z[] = {4, 5, 6, 4.1f};
+    const float vx[] = {-1, 0, 2, 2}, vy[] = {2, 1, 5, 1}, vz[] = {3, 10, 6, 3};
+    const hpz::Fields original{x, y, z, vx, vy, vz, 4};
+
+    float decoded[6][4]{};
+    float *out[6] = {decoded[0], decoded[1], decoded[2], decoded[3], decoded[4], decoded[5]};
+    hpz::decompress_verified(file.data(), file.size(), original, out);
+}
+
+void sliced_chunks_and_empty_gaps() {
+    const uint32_t n = min_chunk * 2 + 1;
+    auto axis = std::vector<float>(n, 2);
+    auto velocity = std::vector<float>(n, -1);
+    const hpz::Fields data{axis.data(), axis.data(), axis.data(),
+                           velocity.data(), velocity.data(), velocity.data(), n};
+    hpz::Options options;
+    options.chunk = min_chunk;
+    auto parallel = hpz::compress(data, options);
+    options.streams = 1;
+    const auto serial = hpz::compress(data, options);
+    check(parallel == serial, "Stable output across CUDA stream counts");
+    check(hpz::inspect(parallel.data(), parallel.size()).chunks == 3, "Multiple sliced chunks");
+
+    std::vector<float> arrays[6];
+    float *output[6];
+    for (int field = 0; field < 6; ++field) {
+        arrays[field].resize(n);
+        output[field] = arrays[field].data();
+    }
+    // The final one-row slice has residual codes and no gap codes or words.
+    check(hpz::decompress_chunk(parallel.data(), parallel.size(), 2, output) == 1, "Empty gap slice");
+    hpz::decompress_verified(parallel.data(), parallel.size(), data, output, 3);
+    for (int field = 0; field < 6; ++field)
+        check(arrays[field] == (field < 3 ? axis : velocity), "Multi-stream decode output");
+}
+
 void edge_cases() {
     auto options = position_options();
     const auto empty = hpz::compress({}, options);
@@ -332,7 +374,7 @@ void edge_cases() {
 
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0)
         return 77;
@@ -349,6 +391,9 @@ int main() {
         six_field_roundtrip(256.0f, 0.25, false, true);
         six_field_roundtrip(256.0f, 0.001, true);
         lossless_exceptions();
+        if (argc > 1)
+            legacy_multiset(argv[1]);
+        sliced_chunks_and_empty_gaps();
         edge_cases();
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

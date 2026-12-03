@@ -47,11 +47,13 @@ FileInfo inspect(const uint8_t *buf, size_t len);
 // Output arrays must have space for the requested particles. Device outputs
 // use the current CUDA device. Both functions emit rows in codec order.
 void decompress(const uint8_t *buf, size_t len, float *out[6], bool out_on_device);
+void decompress(const uint8_t *buf, size_t len, float *out[6], bool out_on_device, int streams);
 size_t decompress_chunk(const uint8_t *buf, size_t len, uint32_t chunk, float *out[6]);
 
 // Decode into host arrays, then verify each row against the original fields
 // in codec order. Throws if the original count or any position/velocity differs
 // beyond the stored bound.
 void decompress_verified(const uint8_t *buf, size_t len, const Fields &original, float *out[6]);
+void decompress_verified(const uint8_t *buf, size_t len, const Fields &original, float *out[6], int streams);
 
 } // namespace hpz

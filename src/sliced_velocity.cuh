@@ -1,0 +1,428 @@
+#pragma once
+
+#include "velocity.cuh"
+
+namespace hpz::detail {
+
+struct SliceCounts {
+    uint32_t segments, first_codes, gap_codes;
+};
+
+struct SliceLayout {
+    SliceCounts counts;
+    uint32_t words[4];
+};
+
+__host__ __device__ inline uint32_t code_count(uint32_t values) {
+    return (values + warp_size - 1) / warp_size;
+}
+
+__host__ __device__ inline SliceCounts slice_counts(uint32_t valid, uint32_t segments) {
+    return {segments, code_count(segments), code_count(valid - segments)};
+}
+
+struct AddSliceCounts {
+    __host__ __device__ SliceCounts operator()(SliceCounts a, SliceCounts b) const {
+        return {a.segments + b.segments, a.first_codes + b.first_codes, a.gap_codes + b.gap_codes};
+    }
+};
+
+struct AddSliceLayout {
+    __host__ __device__ SliceLayout operator()(const SliceLayout &a, const SliceLayout &b) const {
+        SliceLayout result{AddSliceCounts{}(a.counts, b.counts), {}};
+        for (int j = 0; j < 4; ++j)
+            result.words[j] = a.words[j] + b.words[j];
+        return result;
+    }
+};
+
+template<class T, class Sum>
+T scan_slices(const DeviceBuffer<T> &slices, const DeviceBuffer<T> &offsets,
+              uint32_t blocks, Sum sum) {
+    cuda_zero(offsets.get(), sizeof(T));
+    with_cub_storage([&](void *temp, size_t &bytes) {
+        return cub::DeviceScan::InclusiveScan(temp, bytes, slices.get(), offsets.get() + 1, sum, blocks, cuda_stream());
+    });
+    T total;
+    cuda_transfer(&total, offsets.get() + blocks, sizeof(T), cudaMemcpyDeviceToHost);
+    return total;
+}
+
+constexpr int slice_threads = 256;
+constexpr int slice_items = superblock / slice_threads;
+using SegmentScan = cub::BlockScan<int, slice_threads>;
+
+template<class Gap>
+struct VelocitySymbols {
+    uint32_t first[3][superblock];
+    Gap gaps[superblock];
+    SegmentScan::TempStorage scan;
+};
+
+template<class Key, class Gap>
+__device__ uint32_t make_velocity_symbols(const Key *keys, uint32_t valid, VelocityParams params,
+                                          VelocitySymbols<Gap> &symbols) {
+    const uint32_t begin = threadIdx.x * slice_items;
+    const KeyStarts<Key> starts{keys, params.key_bits};
+    int first[slice_items], rank[slice_items], segments;
+#pragma unroll
+    for (int j = 0; j < slice_items; ++j) {
+        const uint32_t i = begin + j;
+        first[j] = i < valid && (i == 0 || starts(i));
+    }
+    SegmentScan(symbols.scan).InclusiveSum(first, rank, segments);
+#pragma unroll
+    for (int j = 0; j < slice_items; ++j) {
+        const uint32_t i = begin + j;
+        if (first[j]) {
+            const uint64_t mask = (1ull << params.key_bits) - 1;
+            const auto q = velocity_from_key(keys[i] & mask, params);
+            for (int axis = 0; axis < 3; ++axis)
+                symbols.first[axis][rank[j] - 1] = static_cast<uint32_t>(q.axes[axis] + 32768);
+        } else if (i < valid) {
+            symbols.gaps[i - rank[j]] = keys[i] - keys[i - 1];
+        }
+    }
+    __syncthreads();
+
+    uint32_t residuals[3][slice_items]{};
+#pragma unroll
+    for (int j = 0; j < slice_items; ++j) {
+        const uint32_t i = begin + j;
+        if (i < segments) {
+            for (int axis = 0; axis < 3; ++axis) {
+                const int value = static_cast<int>(symbols.first[axis][i]);
+                const int previous = i ? static_cast<int>(symbols.first[axis][i - 1]) : 32768;
+                residuals[axis][j] = zigzag(value - previous);
+            }
+        }
+    }
+    __syncthreads();
+#pragma unroll
+    for (int j = 0; j < slice_items; ++j) {
+        if (begin + j < segments) {
+            for (int axis = 0; axis < 3; ++axis)
+                symbols.first[axis][begin + j] = residuals[axis][j];
+        }
+    }
+    __syncthreads();
+    return segments;
+}
+
+template<class Key, class Gap>
+__global__ void __launch_bounds__(slice_threads, 3)
+plan_velocity_slices(const Key *keys, uint32_t n, VelocityParams params, uint8_t *codes,
+                     SliceLayout *layout) {
+    __shared__ VelocitySymbols<Gap> symbols;
+    __shared__ uint32_t block_bits[4][codes_per_superblock];
+    const uint32_t start = blockIdx.x * superblock;
+    const uint32_t valid = min(uint32_t(superblock), n - start);
+    const uint32_t segments = make_velocity_symbols(keys + start, valid, params, symbols);
+    const SliceCounts counts = slice_counts(valid, segments);
+    SliceLayout &slice = layout[blockIdx.x];
+    if (threadIdx.x == 0)
+        slice.counts = counts;
+
+    const uint32_t warp = threadIdx.x / warp_size;
+    const uint32_t lane = threadIdx.x % warp_size;
+    uint8_t *block_codes = codes + blockIdx.x * 4 * codes_per_superblock;
+    const uint32_t first_work = 3 * counts.first_codes;
+    for (uint32_t work = warp; work < first_work + counts.gap_codes; work += slice_threads / warp_size) {
+        const bool gap = work >= first_work;
+        const uint32_t axis = gap ? 3 : work / counts.first_codes;
+        const uint32_t group = gap ? work - first_work : work - axis * counts.first_codes;
+        const uint32_t begin = group * warp_size;
+        const uint32_t count = min(uint32_t(warp_size), (gap ? valid - segments : segments) - begin);
+        WarpCode choice;
+        if (gap) {
+            const Gap value = lane < count ? symbols.gaps[begin + lane] : 0;
+            choice = choose_code<Gap>(value, count, lane < count);
+        } else {
+            const uint32_t value = lane < count ? symbols.first[axis][begin + lane] : 0;
+            choice = choose_code<uint32_t>(value, count, lane < count);
+        }
+        if (lane == 0) {
+            block_codes[axis * codes_per_superblock + group] = choice.code;
+            block_bits[axis][group] = choice.bits;
+        }
+    }
+    __syncthreads();
+    if (warp < 4) {
+        const uint32_t count = warp == 3 ? counts.gap_codes : counts.first_codes;
+        const uint32_t sum = warp_sum(lane < count ? block_bits[warp][lane] : 0);
+        if (lane == 0)
+            slice.words[warp] = (sum + 31) / 32;
+    }
+}
+
+struct SlicedStreams {
+    uint8_t *codes[4];
+    uint32_t *words[4];
+};
+
+template<class T>
+__device__ void write_velocity_slice(const T *input, uint32_t values, const uint8_t *codes,
+                                     uint8_t *out_codes, uint32_t code_offset,
+                                     uint32_t *out_words, uint32_t word_offset, uint32_t size,
+                                     uint32_t *words, WriteScan<slice_items>::TempStorage &scan) {
+    if (threadIdx.x < code_count(values))
+        out_codes[code_offset + threadIdx.x] = codes[threadIdx.x];
+    if (size) {
+        T symbols[slice_items]{};
+        int selectors[slice_items];
+        const uint32_t begin = threadIdx.x * slice_items;
+        const uint32_t warp = begin / warp_size;
+        const int code = begin < values ? codes[warp] : raw_code;
+#pragma unroll
+        for (int j = 0; j < slice_items; ++j) {
+            const bool valid = begin + j < values;
+            symbols[j] = valid ? input[begin + j] : 0;
+            selectors[j] = valid ? code : raw_code;
+        }
+        write_items(symbols, selectors, size, out_words + word_offset, words, scan);
+    }
+}
+
+template<class Key, class Gap>
+__global__ void __launch_bounds__(slice_threads, 3)
+write_velocity_slices(const Key *keys, uint32_t n, VelocityParams params, const uint8_t *codes,
+                      const SliceLayout *offsets, SlicedStreams output) {
+    __shared__ VelocitySymbols<Gap> symbols;
+    __shared__ uint32_t words[superblock * sizeof(Gap) / sizeof(uint32_t)];
+    __shared__ WriteScan<slice_items>::TempStorage scan;
+    const uint32_t sb = blockIdx.x;
+    const uint32_t start = sb * superblock;
+    const uint32_t valid = min(uint32_t(superblock), n - start);
+    const uint32_t segments = make_velocity_symbols(keys + start, valid, params, symbols);
+    const SliceLayout begin = offsets[sb];
+    const SliceLayout end = offsets[sb + 1];
+    const uint8_t *block_codes = codes + sb * 4 * codes_per_superblock;
+    for (int axis = 0; axis < 3; ++axis) {
+        write_velocity_slice(symbols.first[axis], segments, block_codes + axis * codes_per_superblock,
+                             output.codes[axis], begin.counts.first_codes, output.words[axis],
+                             begin.words[axis], end.words[axis] - begin.words[axis], words, scan);
+    }
+    write_velocity_slice(symbols.gaps, valid - segments, block_codes + 3 * codes_per_superblock,
+                         output.codes[3], begin.counts.gap_codes, output.words[3],
+                         begin.words[3], end.words[3] - begin.words[3], words, scan);
+}
+
+template<class Key, class Gap>
+void encode_velocity_slices(Chunk &chunk, const Key *keys) {
+    const uint32_t blocks = superblocks(chunk.n);
+    DeviceBuffer<SliceLayout> layout(blocks), offsets(blocks + 1);
+    DeviceBuffer<uint8_t> plan_codes(size_t(blocks) * 4 * codes_per_superblock);
+    plan_velocity_slices<Key, Gap><<<blocks, slice_threads, 0, cuda_stream()>>>(keys, chunk.n, chunk.velocity,
+                                                           plan_codes.get(), layout.get());
+    cuda_check(cudaGetLastError());
+    const SliceLayout total = scan_slices(layout, offsets, blocks, AddSliceLayout{});
+
+    const uint32_t code_count[] = {total.counts.first_codes, total.counts.first_codes,
+                                  total.counts.first_codes, total.counts.gap_codes};
+    DeviceBuffer<uint8_t> codes0(code_count[0]), codes1(code_count[1]), codes2(code_count[2]), codes3(code_count[3]);
+    DeviceBuffer<uint32_t> words0(total.words[0]), words1(total.words[1]), words2(total.words[2]), words3(total.words[3]);
+    const DeviceBuffer<uint8_t> *codes[] = {&codes0, &codes1, &codes2, &codes3};
+    const DeviceBuffer<uint32_t> *words[] = {&words0, &words1, &words2, &words3};
+    SlicedStreams view;
+    for (int j = 0; j < 4; ++j) {
+        view.codes[j] = codes[j]->get();
+        view.words[j] = words[j]->get();
+    }
+    write_velocity_slices<Key, Gap><<<blocks, slice_threads, 0, cuda_stream()>>>(keys, chunk.n, chunk.velocity,
+                                                            plan_codes.get(), offsets.get(), view);
+    cuda_check(cudaGetLastError());
+
+    std::vector<SliceLayout> sizes(blocks);
+    layout.download(sizes.data(), blocks);
+    Stream *streams[] = {&chunk.residuals[0], &chunk.residuals[1], &chunk.residuals[2], &chunk.gaps};
+    for (int j = 0; j < 4; ++j) {
+        Stream &stream = *streams[j];
+        stream.codes.resize(code_count[j]);
+        codes[j]->download(stream.codes.data(), code_count[j]);
+        stream.words.resize(total.words[j]);
+        words[j]->download(stream.words.data(), total.words[j]);
+        stream.sizes.reserve(blocks);
+        for (const SliceLayout &slice : sizes)
+            stream.sizes.push_back(static_cast<uint16_t>(slice.words[j]));
+    }
+    chunk.segments = total.counts.segments;
+    chunk.sliced_velocities = true;
+}
+
+__global__ void __launch_bounds__(superblock)
+count_velocity_slices(RunStarts starts, uint32_t n, SliceCounts *counts) {
+    const uint32_t begin = blockIdx.x * superblock;
+    const uint32_t active = min(uint32_t(superblock), n - begin);
+    const bool first = threadIdx.x < active && (threadIdx.x == 0 || starts(begin + threadIdx.x));
+    const uint32_t segments = __syncthreads_count(first);
+    if (threadIdx.x == 0)
+        counts[blockIdx.x] = slice_counts(active, segments);
+}
+
+struct VelocityStreamViews {
+    StreamView residual[3];
+    StreamView gaps;
+};
+
+template<class Gap>
+__global__ void __launch_bounds__(slice_threads, 3)
+decode_velocity_slices(VelocityStreamViews streams, RunStarts starts, uint32_t n,
+                       VelocityParams params, const SliceCounts *offsets, Axes<float> output,
+                       uint32_t *error) {
+    using RankScan = cub::BlockScan<int, slice_threads>;
+    using WideScan = cub::BlockScan<unsigned long long, slice_threads>;
+    __shared__ GolombDecode<slice_threads> golomb;
+    __shared__ typename RankScan::TempStorage segment_scan;
+    __shared__ typename WideScan::TempStorage gap_scan;
+    __shared__ uint64_t first_keys[superblock], gap_bases[superblock];
+    __shared__ Gap gaps[superblock];
+
+    const uint32_t sb = blockIdx.x;
+    const uint32_t base = sb * superblock;
+    const uint32_t begin = threadIdx.x * slice_items;
+    const uint32_t valid = min(uint32_t(superblock), n - base);
+    const uint32_t segments = offsets[sb + 1].segments - offsets[sb].segments;
+    const uint32_t gap_count = valid - segments;
+    int first[slice_items], rank[slice_items];
+#pragma unroll
+    for (int j = 0; j < slice_items; ++j) {
+        const uint32_t i = begin + j;
+        first[j] = i < valid && (i == 0 || starts(base + i));
+    }
+    RankScan(segment_scan).InclusiveSum(first, rank);
+    __syncthreads();
+
+    QuantizedVelocity q[slice_items];
+    bool invalid = false;
+    for (int axis = 0; axis < 3; ++axis) {
+        uint32_t delta[slice_items];
+        if (!decode_items(streams.residual[axis], offsets[sb].first_codes, segments, golomb, delta)) {
+            if (threadIdx.x == 0)
+                atomicExch(error, 1u);
+            return;
+        }
+        int residual[slice_items], sums[slice_items];
+#pragma unroll
+        for (int j = 0; j < slice_items; ++j) {
+            invalid |= delta[j] > max_residual;
+            residual[j] = delta[j] <= max_residual ? unzigzag(delta[j]) : 0;
+        }
+        RankScan(segment_scan).InclusiveSum(residual, sums);
+        __syncthreads();
+#pragma unroll
+        for (int j = 0; j < slice_items; ++j)
+            q[j].axes[axis] = sums[j];
+    }
+#pragma unroll
+    for (int j = 0; j < slice_items; ++j) {
+        const uint32_t i = begin + j;
+        if (i < segments) {
+            if (!valid_velocity(q[j], params))
+                invalid = true;
+            else
+                first_keys[i] = velocity_key(q[j], params);
+        }
+    }
+    if (__syncthreads_or(invalid)) {
+        if (threadIdx.x == 0)
+            atomicExch(error, 1u);
+        return;
+    }
+
+    const uint64_t mask = (1ull << params.key_bits) - 1;
+    Gap gap[slice_items];
+    if (!decode_items(streams.gaps, offsets[sb].gap_codes, gap_count, golomb, gap)) {
+        if (threadIdx.x == 0)
+            atomicExch(error, 1u);
+        return;
+    }
+#pragma unroll
+    for (int j = 0; j < slice_items; ++j) {
+        invalid |= gap[j] > mask;
+        if (begin + j < gap_count)
+            gaps[begin + j] = gap[j];
+    }
+    if (__syncthreads_or(invalid)) {
+        if (threadIdx.x == 0)
+            atomicExch(error, 1u);
+        return;
+    }
+
+    unsigned long long local_gap[slice_items], cumulative[slice_items];
+#pragma unroll
+    for (int j = 0; j < slice_items; ++j) {
+        const uint32_t i = begin + j;
+        local_gap[j] = i < valid && !first[j] ? gaps[i - rank[j]] : 0;
+    }
+    WideScan(gap_scan).InclusiveSum(local_gap, cumulative);
+#pragma unroll
+    for (int j = 0; j < slice_items; ++j) {
+        if (first[j])
+            gap_bases[rank[j] - 1] = cumulative[j];
+    }
+    __syncthreads();
+
+    float values[3][slice_items]{};
+#pragma unroll
+    for (int j = 0; j < slice_items; ++j) {
+        if (begin + j < valid) {
+            const int segment = rank[j] - 1;
+            const uint64_t key = first_keys[segment] + (cumulative[j] - gap_bases[segment]);
+            const auto velocity = velocity_from_key(key, params);
+            invalid |= key > mask;
+#pragma unroll
+            for (int axis = 0; axis < 3; ++axis) {
+                const int value = velocity.axes[axis];
+                const float step = params.step[axis];
+                const float decoded = reconstruct_velocity(value, step);
+                invalid |= value < INT16_MIN || value > INT16_MAX || (step == 0 && value != 0) || !isfinite(decoded);
+                values[axis][j] = decoded;
+            }
+        }
+    }
+    if (invalid) {
+        atomicExch(error, 1u);
+        return;
+    }
+    if (begin >= valid)
+        return;
+
+#pragma unroll
+    for (int axis = 0; axis < 3; ++axis) {
+        float *dest = output.data[axis] + base + begin;
+        if (begin + slice_items <= valid && reinterpret_cast<uintptr_t>(dest) % alignof(float4) == 0) {
+            *reinterpret_cast<float4 *>(dest) = make_float4(values[axis][0], values[axis][1],
+                                                            values[axis][2], values[axis][3]);
+        } else {
+#pragma unroll
+            for (int j = 0; j < slice_items; ++j) {
+                if (begin + j < valid)
+                    dest[j] = values[axis][j];
+            }
+        }
+    }
+}
+
+template<class Gap>
+void decode_sliced_multiset(const Chunk &chunk, RunStarts starts, Axes<float> output, uint32_t *error) {
+    const uint32_t blocks = superblocks(chunk.n);
+    DeviceBuffer<SliceCounts> counts(blocks), offsets(blocks + 1);
+    count_velocity_slices<<<blocks, superblock, 0, cuda_stream()>>>(starts, chunk.n, counts.get());
+    cuda_check(cudaGetLastError());
+    const SliceCounts total = scan_slices(counts, offsets, blocks, AddSliceCounts{});
+    if (total.segments != chunk.segments || total.gap_codes != chunk.gaps.codes.size())
+        throw std::runtime_error("Invalid HPZ file: velocity segment or gap code count");
+    for (const Stream &stream : chunk.residuals) {
+        if (total.first_codes != stream.codes.size())
+            throw std::runtime_error("Invalid HPZ file: velocity residual code count");
+    }
+
+    const UploadedStream first0(chunk.residuals[0]), first1(chunk.residuals[1]), first2(chunk.residuals[2]);
+    const UploadedStream gaps(chunk.gaps);
+    const VelocityStreamViews views{{first0.view(), first1.view(), first2.view()}, gaps.view()};
+    decode_velocity_slices<Gap><<<blocks, slice_threads, 0, cuda_stream()>>>(views, starts, chunk.n, chunk.velocity,
+                                                        offsets.get(), output, error);
+    cuda_check(cudaGetLastError());
+}
+
+} // namespace hpz::detail

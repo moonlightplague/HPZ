@@ -16,14 +16,12 @@ __host__ __device__ inline uint64_t hilbert(HilbertCoordinates point, int bits) 
     const uint32_t top = 1u << (bits - 1);
     for (uint32_t bit = top; bit > 1; bit >>= 1) {
         const uint32_t mask = bit - 1;
+#pragma unroll
         for (int axis = 0; axis < 3; ++axis) {
-            if (x[axis] & bit) {
-                x[0] ^= mask;
-            } else {
-                const uint32_t exchange = (x[0] ^ x[axis]) & mask;
-                x[0] ^= exchange;
-                x[axis] ^= exchange;
-            }
+            const uint32_t invert = (x[axis] & bit) ? mask : 0;
+            const uint32_t exchange = (x[0] ^ x[axis]) & (mask ^ invert);
+            x[0] ^= invert ^ exchange;
+            x[axis] ^= exchange;
         }
     }
     x[1] ^= x[0];
@@ -45,14 +43,12 @@ __host__ __device__ inline HilbertCoordinates inverse_hilbert(uint64_t key, int 
     x[0] ^= gray;
     for (uint32_t bit = 2; bit < (1u << bits); bit <<= 1) {
         const uint32_t mask = bit - 1;
+#pragma unroll
         for (int axis = 2; axis >= 0; --axis) {
-            if (x[axis] & bit) {
-                x[0] ^= mask;
-            } else {
-                const uint32_t exchange = (x[0] ^ x[axis]) & mask;
-                x[0] ^= exchange;
-                x[axis] ^= exchange;
-            }
+            const uint32_t invert = (x[axis] & bit) ? mask : 0;
+            const uint32_t exchange = (x[0] ^ x[axis]) & (mask ^ invert);
+            x[0] ^= invert ^ exchange;
+            x[axis] ^= exchange;
         }
     }
     return point;
