@@ -188,7 +188,8 @@ void multiple_chunks() {
     check(std::signbit(a) && b == y.back() && c == z.back(), "Exact constant axes");
 }
 
-void six_field_roundtrip(float scale, double position_bound, bool lorenzo, bool on_device = false) {
+void six_field_roundtrip(float scale, double position_bound, bool lorenzo, bool on_device = false,
+                         uint32_t tile = 0) {
     constexpr uint32_t n = 2057;
     std::array<std::vector<float>, 6> data, result;
     float *out[6];
@@ -219,6 +220,10 @@ void six_field_roundtrip(float scale, double position_bound, bool lorenzo, bool 
         encoder_input = {fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], n, true};
     }
     hpz::Options options;
+    if (tile) {
+        options.mode = hpz::Mode::Fast;
+        options.tile = tile;
+    }
     options.eb_mode = hpz::EbMode::Abs;
     options.eps_pos = position_bound;
     options.eps_vel = 0.25;
@@ -241,6 +246,9 @@ void six_field_roundtrip(float scale, double position_bound, bool lorenzo, bool 
     }
     hpz::decompress_verified(file.data(), file.size(), input, out);
 
+    std::vector<uint32_t> source_row(n);
+    for (uint32_t i = 0; i < n; ++i)
+        source_row[(i * 547) % n] = i;
     std::vector<bool> seen(n);
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t row = 0;
@@ -255,6 +263,8 @@ void six_field_roundtrip(float scale, double position_bound, bool lorenzo, bool 
         }
         check(row < n && !seen[row], "Six-field row bijection");
         seen[row] = true;
+        if (tile)
+            check(source_row[row] / tile == i / tile, "Velocity rows stay in their original tiles");
 
         const uint32_t cell = row < 1250 ? 0 : (row - 1250) / 100 + 1;
         for (int axis = 0; axis < 3; ++axis) {
@@ -266,7 +276,7 @@ void six_field_roundtrip(float scale, double position_bound, bool lorenzo, bool 
     rejects([&] { hpz::decompress_verified(file.data(), file.size(), input, out); });
 }
 
-void lossless_exceptions() {
+void lossless_exceptions(hpz::Mode mode = hpz::Mode::High) {
     const float largest = std::numeric_limits<float>::max();
     const float tiny = std::numeric_limits<float>::denorm_min();
     constexpr uint32_t n = 4;
@@ -279,6 +289,7 @@ void lossless_exceptions() {
     const hpz::Fields input{x, y, z, vx, vy, vz, n};
 
     hpz::Options options;
+    options.mode = mode;
     options.eb_mode = hpz::EbMode::RelMin;
     auto file = hpz::compress(input, options);
     constexpr size_t exception_count = 64 + 24 + 120;
@@ -340,6 +351,45 @@ void sliced_chunks_and_empty_gaps() {
         check(arrays[field] == (field < 3 ? axis : velocity), "Multi-stream decode output");
 }
 
+void fast_positions() {
+    constexpr uint32_t n = 8193;
+    std::vector<float> x(n), y(n), z(n);
+    std::vector<uint32_t> source_row(n);
+    for (uint32_t row = 0; row < n; ++row) {
+        const uint32_t id = (row * 97) % n;
+        source_row[id] = row;
+        x[row] = id;
+        y[row] = id % 31;
+        z[row] = 10 * (id % 33);
+    }
+    const hpz::Fields input{x.data(), y.data(), z.data(), nullptr, nullptr, nullptr, n};
+    auto options = position_options();
+    options.mode = hpz::Mode::Fast;
+    options.eb_mode = hpz::EbMode::Abs;
+    options.eps_pos = 0.02;
+
+    std::vector<float> ox(n), oy(n), oz(n);
+    float *out[6] = {ox.data(), oy.data(), oz.data()};
+    for (uint32_t tile : {1024, 2048, 4096}) {
+        options.tile = tile;
+        const auto encoded = hpz::compress(input, options);
+        hpz::decompress_verified(encoded.data(), encoded.size(), input, out);
+        std::vector<bool> seen(n);
+        for (uint32_t row = 0; row < n; ++row) {
+            const uint32_t id = std::lround(ox[row]);
+            check(id < n && !seen[id], "FAST rows preserve the position bijection");
+            seen[id] = true;
+            const uint32_t from = source_row[id];
+            check(row / tile == from / tile, "FAST position rows stay in their original tiles");
+            check(std::abs(double(ox[row]) - x[from]) <= options.eps_pos &&
+                  std::abs(double(oy[row]) - y[from]) <= options.eps_pos &&
+                  std::abs(double(oz[row]) - z[from]) <= options.eps_pos, "FAST position bound");
+        }
+    }
+    options.tile = 1536;
+    rejects([&] { hpz::compress(input, options); });
+}
+
 void edge_cases() {
     auto options = position_options();
     const auto empty = hpz::compress({}, options);
@@ -391,6 +441,10 @@ int main(int argc, char **argv) {
         six_field_roundtrip(256.0f, 0.25, false, true);
         six_field_roundtrip(256.0f, 0.001, true);
         lossless_exceptions();
+        lossless_exceptions(hpz::Mode::Fast);
+        fast_positions();
+        six_field_roundtrip(1.0f, 0.25, false, false, 1024);
+        six_field_roundtrip(256.0f, 0.001, true, false, 1024);
         if (argc > 1)
             legacy_multiset(argv[1]);
         sliced_chunks_and_empty_gaps();

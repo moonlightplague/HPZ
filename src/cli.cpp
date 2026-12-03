@@ -26,7 +26,7 @@ constexpr const char *field_names[] = {"xx.f32", "yy.f32", "zz.f32", "vx.f32", "
 
 void usage(std::ostream &out) {
     out << "hpz -x -i INPUT -o FILE [-m abs|rel|rel-min] [-e BOUND] [-E VELOCITY_BOUND]\n"
-           "       [--pos-only] [--chunk PARTICLES] [--domain LO,HI,LO,HI,LO,HI] [--device N] [--streams N]\n"
+           "       [--pos-only] [--fast [--tile SIZE]] [--chunk PARTICLES] [--domain LO,HI,LO,HI,LO,HI] [--device N] [--streams N]\n"
            "hpz -d -i FILE -o DIRECTORY [-v ORIGINAL] [--device N] [--streams N]\n"
            "Input is a directory of float32 fields or an interleaved float32 file.\n"
            "Interleaved records contain XYZ VX VY VZ, or XYZ with --pos-only.\n";
@@ -121,7 +121,7 @@ struct Command {
     hpz::Options options;
     fs::path input, output, original;
     std::optional<double> velocity_bound;
-    bool compress = false, decompress = false, encoding_options = false;
+    bool compress = false, decompress = false, encoding_options = false, tile_selected = false;
 };
 
 Command parse(int argc, char **argv) {
@@ -168,6 +168,13 @@ Command parse(int argc, char **argv) {
         } else if (arg == "-E") {
             command.encoding_options = true;
             command.velocity_bound = number(value());
+        } else if (arg == "--fast") {
+            command.encoding_options = true;
+            command.options.mode = hpz::Mode::Fast;
+        } else if (arg == "--tile") {
+            command.encoding_options = true;
+            command.tile_selected = true;
+            command.options.tile = integer(value(), UINT32_MAX);
         } else if (arg == "--chunk") {
             command.encoding_options = true;
             command.options.chunk = integer(value(), UINT32_MAX);
@@ -186,6 +193,8 @@ Command parse(int argc, char **argv) {
         throw std::invalid_argument("Verification requires -d");
     if (command.velocity_bound && command.options.positions_only)
         throw std::invalid_argument("-E requires velocity fields");
+    if (command.tile_selected && command.options.mode != hpz::Mode::Fast)
+        throw std::invalid_argument("--tile requires --fast");
     command.options.eps_vel = command.velocity_bound.value_or(command.options.eps_pos);
     return command;
 }

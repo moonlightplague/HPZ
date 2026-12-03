@@ -26,4 +26,17 @@ __host__ __device__ inline uint64_t morton(uint32_t x, uint32_t y, uint32_t z) {
     return spread_bits(x) | (spread_bits(y) << 1) | (spread_bits(z) << 2);
 }
 
+__host__ __device__ inline uint32_t spread_ten_bits(uint32_t value) {
+    value &= 0x3ffu;
+    value = (value | (value << 16)) & 0x030000ffu;
+    value = (value | (value << 8)) & 0x0300f00fu;
+    value = (value | (value << 4)) & 0x030c30c3u;
+    return (value | (value << 2)) & 0x09249249u;
+}
+
+__host__ __device__ inline uint32_t morton32(uint32_t x, uint32_t y, uint32_t z) {
+    return spread_ten_bits(x) | (spread_ten_bits(y) << 1) | (spread_ten_bits(z) << 2) |
+           ((x & 0x400u) << 20) | ((y & 0x400u) << 21);
+}
+
 } // namespace hpz::detail

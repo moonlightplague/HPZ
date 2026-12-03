@@ -292,46 +292,66 @@ __device__ inline uint32_t quantize_position(float value, PositionParams params,
 constexpr uint32_t invalid_input = 1;
 constexpr uint32_t needs_exceptions = 2;
 
+struct QuantizedParticle {
+    uint64_t key;
+    uint8_t exceptions;
+    bool invalid;
+};
+
+template<class Key, bool HasVelocity>
+__device__ inline QuantizedParticle quantize_particle(Channels<const float> input, uint32_t i,
+                                                       const Extent &grid, PositionParams position,
+                                                       VelocityParams velocity) {
+    uint32_t cell[3]{};
+    uint8_t exceptions = 0;
+    bool invalid = false;
+#pragma unroll
+    for (int axis = 0; axis < 3; ++axis) {
+        const float value = input.data[axis][i];
+        if (!isfinite(value) || value < position.lo[axis] || value > grid.hi[axis]) {
+            invalid = true;
+        } else {
+            bool in_bound = true;
+            cell[axis] = quantize_position(value, position, axis, in_bound);
+            exceptions |= (uint8_t(!in_bound) << axis);
+        }
+    }
+    Key key;
+    if constexpr (sizeof(Key) == 4)
+        key = morton32(cell[0], cell[1], cell[2]);
+    else
+        key = morton(cell[0], cell[1], cell[2]);
+    if constexpr (HasVelocity) {
+        QuantizedVelocity q{};
+#pragma unroll
+        for (int axis = 0; axis < 3; ++axis) {
+            const float value = input.data[axis + 3][i];
+            if (!isfinite(value)) {
+                invalid = true;
+            } else {
+                bool in_bound = true;
+                q.axes[axis] = quantize_velocity(value, velocity, axis, in_bound);
+                exceptions |= (uint8_t(!in_bound) << (axis + 3));
+            }
+        }
+        key = (key << velocity.key_bits) | (velocity_key(q, velocity) >> velocity.shift);
+    }
+    return {key, exceptions, invalid};
+}
+
 template<class Key, bool HasVelocity>
 __global__ void quantize_kernel(Channels<const float> input, uint32_t n, Extent grid,
                                 PositionParams position, VelocityParams velocity, Key *keys,
                                 uint8_t *exception_masks, uint32_t *status) {
     for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x) {
-        uint32_t cell[3]{};
-        uint8_t exceptions = 0;
-        bool invalid = false;
-        for (int axis = 0; axis < 3; ++axis) {
-            const float value = input.data[axis][i];
-            if (!isfinite(value) || value < position.lo[axis] || value > grid.hi[axis]) {
-                invalid = true;
-            } else {
-                bool in_bound = true;
-                cell[axis] = quantize_position(value, position, axis, in_bound);
-                exceptions |= (uint8_t(!in_bound) << axis);
-            }
-        }
-        uint64_t key = morton(cell[0], cell[1], cell[2]);
-        if constexpr (HasVelocity) {
-            QuantizedVelocity q{};
-            for (int axis = 0; axis < 3; ++axis) {
-                const float value = input.data[axis + 3][i];
-                if (!isfinite(value)) {
-                    invalid = true;
-                } else {
-                    bool in_bound = true;
-                    q.axes[axis] = quantize_velocity(value, velocity, axis, in_bound);
-                    exceptions |= (uint8_t(!in_bound) << (axis + 3));
-                }
-            }
-            key = (key << velocity.key_bits) | (velocity_key(q, velocity) >> velocity.shift);
-        }
-        if (invalid)
+        const auto particle = quantize_particle<Key, HasVelocity>(input, i, grid, position, velocity);
+        if (particle.invalid)
             atomicOr(status, invalid_input);
-        if (exceptions && exception_masks)
+        if (particle.exceptions && exception_masks)
             atomicOr(status, needs_exceptions);
         if (exception_masks)
-            exception_masks[i] = exceptions;
-        keys[i] = key;
+            exception_masks[i] = particle.exceptions;
+        keys[i] = particle.key;
     }
 }
 
