@@ -28,3 +28,9 @@
   reference codec results, and power-spectrum measurements.
 - Add a cuSZp2 HACC baseline runner and record compression ratios, strict
   per-field error checks, and CUDA-event samples for both encoding modes.
+- Export native HyperMillennium snapshots as six ID-free float32 fields and
+  generate periodic friends-of-friends halo mass catalogs for science checks.
+- Record the HM1 power spectra and paired halo mass functions, including the
+  increase in small reconstructed groups at relative `1e-3`.
+- Record the seven supported HM1 compression bounds across both modes and
+  document the signed 16-bit velocity limit at `rel-min 1e-5`.

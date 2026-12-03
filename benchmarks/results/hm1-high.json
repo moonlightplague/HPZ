@@ -1,0 +1,1028 @@
+{
+  "dataset": "HM1",
+  "particles": 531441000,
+  "device": 0,
+  "streams": 3,
+  "chunk": 33554432,
+  "tile": 4096,
+  "repeats": 1,
+  "samples": [
+    {
+      "case": "abs-025",
+      "mode": "high",
+      "entropy": "golomb",
+      "bound": "abs",
+      "epsilon": 0.25,
+      "fields": 3,
+      "raw_bytes": 6377292000,
+      "compressed_bytes": 16078732,
+      "compression_ratio": 396.6290376629202,
+      "positions_ratio": 396.7079907526544,
+      "velocities_ratio": null,
+      "file_end_to_end": {
+        "compress_seconds": [
+          1.9886033684015274
+        ],
+        "decompress_seconds": [
+          5.616874622181058
+        ],
+        "compress_gb_s": 3.206920043148762,
+        "decompress_gb_s": 1.13538087085228
+      },
+      "verification": {
+        "particles": 531441000,
+        "position_bytes": 16075532,
+        "velocity_bytes": 0,
+        "metadata_bytes": 3200,
+        "fields": {
+          "x": {
+            "max_error": 0.2499847438055447,
+            "over_bound": 0,
+            "mse": 0.020808811019717106,
+            "psnr_db": 58.509052893930544,
+            "minimum": 5.701003757963008e-08,
+            "maximum": 121.5
+          },
+          "y": {
+            "max_error": 0.2499849796295166,
+            "over_bound": 0,
+            "mse": 0.020838226861600948,
+            "psnr_db": 58.50291791626158,
+            "minimum": 3.420602183723531e-07,
+            "maximum": 121.5
+          },
+          "z": {
+            "max_error": 0.2499852180480957,
+            "over_bound": 0,
+            "mse": 0.02085015305387728,
+            "psnr_db": 58.500433036485084,
+            "minimum": 6.841204367447062e-07,
+            "maximum": 121.5
+          }
+        }
+      }
+    },
+    {
+      "case": "abs-025",
+      "mode": "high",
+      "entropy": "token",
+      "bound": "abs",
+      "epsilon": 0.25,
+      "fields": 3,
+      "raw_bytes": 6377292000,
+      "compressed_bytes": 16045640,
+      "compression_ratio": 397.44703234024945,
+      "positions_ratio": 397.5263114588554,
+      "velocities_ratio": null,
+      "file_end_to_end": {
+        "compress_seconds": [
+          1.822128476575017
+        ],
+        "decompress_seconds": [
+          13.85913286730647
+        ],
+        "compress_gb_s": 3.4999134704195742,
+        "decompress_gb_s": 0.46015086665659694
+      },
+      "verification": {
+        "particles": 531441000,
+        "position_bytes": 16042440,
+        "velocity_bytes": 0,
+        "metadata_bytes": 3200,
+        "fields": {
+          "x": {
+            "max_error": 0.2499847438055447,
+            "over_bound": 0,
+            "mse": 0.020808811019717106,
+            "psnr_db": 58.509052893930544,
+            "minimum": 5.701003757963008e-08,
+            "maximum": 121.5
+          },
+          "y": {
+            "max_error": 0.2499849796295166,
+            "over_bound": 0,
+            "mse": 0.020838226861600948,
+            "psnr_db": 58.50291791626158,
+            "minimum": 3.420602183723531e-07,
+            "maximum": 121.5
+          },
+          "z": {
+            "max_error": 0.2499852180480957,
+            "over_bound": 0,
+            "mse": 0.02085015305387728,
+            "psnr_db": 58.500433036485084,
+            "minimum": 6.841204367447062e-07,
+            "maximum": 121.5
+          }
+        }
+      }
+    },
+    {
+      "case": "abs-0025",
+      "mode": "high",
+      "entropy": "golomb",
+      "bound": "abs",
+      "epsilon": 0.025,
+      "fields": 3,
+      "raw_bytes": 6377292000,
+      "compressed_bytes": 428978784,
+      "compression_ratio": 14.866217719522465,
+      "positions_ratio": 14.866328616036105,
+      "velocities_ratio": null,
+      "file_end_to_end": {
+        "compress_seconds": [
+          2.5204449761658907
+        ],
+        "decompress_seconds": [
+          5.612743290141225
+        ],
+        "compress_gb_s": 2.530224646959426,
+        "decompress_gb_s": 1.1362165825758865
+      },
+      "verification": {
+        "particles": 531441000,
+        "position_bytes": 428975584,
+        "velocity_bytes": 0,
+        "metadata_bytes": 3200,
+        "fields": {
+          "x": {
+            "max_error": 0.024993896484375,
+            "over_bound": 0,
+            "mse": 0.00020806583259214362,
+            "psnr_db": 78.50951786806382,
+            "minimum": 5.701003757963008e-08,
+            "maximum": 121.5
+          },
+          "y": {
+            "max_error": 0.024993896484375,
+            "over_bound": 0,
+            "mse": 0.00020808957096749792,
+            "psnr_db": 78.50902238635831,
+            "minimum": 3.420602183723531e-07,
+            "maximum": 121.5
+          },
+          "z": {
+            "max_error": 0.024993896484375,
+            "over_bound": 0,
+            "mse": 0.00020809056460254676,
+            "psnr_db": 78.50900162423949,
+            "minimum": 6.841204367447062e-07,
+            "maximum": 121.5
+          }
+        }
+      }
+    },
+    {
+      "case": "abs-0025",
+      "mode": "high",
+      "entropy": "token",
+      "bound": "abs",
+      "epsilon": 0.025,
+      "fields": 3,
+      "raw_bytes": 6377292000,
+      "compressed_bytes": 428420104,
+      "compression_ratio": 14.885603967828736,
+      "positions_ratio": 14.8857151537606,
+      "velocities_ratio": null,
+      "file_end_to_end": {
+        "compress_seconds": [
+          2.6998271010816097
+        ],
+        "decompress_seconds": [
+          13.02401272393763
+        ],
+        "compress_gb_s": 2.362111261660096,
+        "decompress_gb_s": 0.4896564626567651
+      },
+      "verification": {
+        "particles": 531441000,
+        "position_bytes": 428416904,
+        "velocity_bytes": 0,
+        "metadata_bytes": 3200,
+        "fields": {
+          "x": {
+            "max_error": 0.024993896484375,
+            "over_bound": 0,
+            "mse": 0.00020806583259214362,
+            "psnr_db": 78.50951786806382,
+            "minimum": 5.701003757963008e-08,
+            "maximum": 121.5
+          },
+          "y": {
+            "max_error": 0.024993896484375,
+            "over_bound": 0,
+            "mse": 0.00020808957096749792,
+            "psnr_db": 78.50902238635831,
+            "minimum": 3.420602183723531e-07,
+            "maximum": 121.5
+          },
+          "z": {
+            "max_error": 0.024993896484375,
+            "over_bound": 0,
+            "mse": 0.00020809056460254676,
+            "psnr_db": 78.50900162423949,
+            "minimum": 6.841204367447062e-07,
+            "maximum": 121.5
+          }
+        }
+      }
+    },
+    {
+      "case": "rel-1e-2",
+      "mode": "high",
+      "entropy": "golomb",
+      "bound": "rel",
+      "epsilon": 0.01,
+      "fields": 6,
+      "raw_bytes": 12754584000,
+      "compressed_bytes": 90778307,
+      "compression_ratio": 140.50255420603955,
+      "positions_ratio": 14315.808849938941,
+      "velocities_ratio": 70.60151943410752,
+      "file_end_to_end": {
+        "compress_seconds": [
+          3.1909019947052
+        ],
+        "decompress_seconds": [
+          10.420134583488107
+        ],
+        "compress_gb_s": 3.9971719661601095,
+        "decompress_gb_s": 1.22403255906225
+      },
+      "verification": {
+        "particles": 531441000,
+        "position_bytes": 445472,
+        "velocity_bytes": 90327971,
+        "metadata_bytes": 4864,
+        "fields": {
+          "x": {
+            "max_error": 1.2149829864501953,
+            "over_bound": 0,
+            "mse": 0.4918209008785651,
+            "psnr_db": 44.77345574483884,
+            "minimum": 5.701003757963008e-08,
+            "maximum": 121.5
+          },
+          "y": {
+            "max_error": 1.2149848937988281,
+            "over_bound": 0,
+            "mse": 0.49212222959147883,
+            "psnr_db": 44.77079570484607,
+            "minimum": 3.420602183723531e-07,
+            "maximum": 121.5
+          },
+          "z": {
+            "max_error": 1.2149887084960938,
+            "over_bound": 0,
+            "mse": 0.49281100000816697,
+            "psnr_db": 44.76472157849335,
+            "minimum": 6.841204367447062e-07,
+            "maximum": 121.5
+          },
+          "vx": {
+            "max_error": 1.9318161010742188,
+            "over_bound": 0,
+            "mse": 1.243724949267787,
+            "psnr_db": 44.77219051124132,
+            "minimum": -91.25259399414062,
+            "maximum": 101.93164825439453
+          },
+          "vy": {
+            "max_error": 2.3847312927246094,
+            "over_bound": 0,
+            "mse": 1.8943418698737602,
+            "psnr_db": 44.77433158684238,
+            "minimum": -132.5071563720703,
+            "maximum": 105.96943664550781
+          },
+          "vz": {
+            "max_error": 2.1635494232177734,
+            "over_bound": 0,
+            "mse": 1.5596611294943108,
+            "psnr_db": 44.77316287207743,
+            "minimum": -119.3929672241211,
+            "maximum": 96.9651870727539
+          }
+        }
+      }
+    },
+    {
+      "case": "rel-1e-2",
+      "mode": "high",
+      "entropy": "token",
+      "bound": "rel",
+      "epsilon": 0.01,
+      "fields": 6,
+      "raw_bytes": 12754584000,
+      "compressed_bytes": 90775235,
+      "compression_ratio": 140.50730906948354,
+      "positions_ratio": 14415.216998191681,
+      "velocities_ratio": 70.60151943410752,
+      "file_end_to_end": {
+        "compress_seconds": [
+          3.238556455820799
+        ],
+        "decompress_seconds": [
+          26.205178190022707
+        ],
+        "compress_gb_s": 3.9383546879584665,
+        "decompress_gb_s": 0.4867199874586675
+      },
+      "verification": {
+        "particles": 531441000,
+        "position_bytes": 442400,
+        "velocity_bytes": 90327971,
+        "metadata_bytes": 4864,
+        "fields": {
+          "x": {
+            "max_error": 1.2149829864501953,
+            "over_bound": 0,
+            "mse": 0.4918209008785651,
+            "psnr_db": 44.77345574483884,
+            "minimum": 5.701003757963008e-08,
+            "maximum": 121.5
+          },
+          "y": {
+            "max_error": 1.2149848937988281,
+            "over_bound": 0,
+            "mse": 0.49212222959147883,
+            "psnr_db": 44.77079570484607,
+            "minimum": 3.420602183723531e-07,
+            "maximum": 121.5
+          },
+          "z": {
+            "max_error": 1.2149887084960938,
+            "over_bound": 0,
+            "mse": 0.49281100000816697,
+            "psnr_db": 44.76472157849335,
+            "minimum": 6.841204367447062e-07,
+            "maximum": 121.5
+          },
+          "vx": {
+            "max_error": 1.9318161010742188,
+            "over_bound": 0,
+            "mse": 1.243724949267787,
+            "psnr_db": 44.77219051124132,
+            "minimum": -91.25259399414062,
+            "maximum": 101.93164825439453
+          },
+          "vy": {
+            "max_error": 2.3847312927246094,
+            "over_bound": 0,
+            "mse": 1.8943418698737602,
+            "psnr_db": 44.77433158684238,
+            "minimum": -132.5071563720703,
+            "maximum": 105.96943664550781
+          },
+          "vz": {
+            "max_error": 2.1635494232177734,
+            "over_bound": 0,
+            "mse": 1.5596611294943108,
+            "psnr_db": 44.77316287207743,
+            "minimum": -119.3929672241211,
+            "maximum": 96.9651870727539
+          }
+        }
+      }
+    },
+    {
+      "case": "rel-1e-3",
+      "mode": "high",
+      "entropy": "golomb",
+      "bound": "rel",
+      "epsilon": 0.001,
+      "fields": 6,
+      "raw_bytes": 12754584000,
+      "compressed_bytes": 1227927169,
+      "compression_ratio": 10.387085099181482,
+      "positions_ratio": 95.03627277681336,
+      "velocities_ratio": 5.493788905612558,
+      "file_end_to_end": {
+        "compress_seconds": [
+          4.947170665487647
+        ],
+        "decompress_seconds": [
+          10.77785393409431
+        ],
+        "compress_gb_s": 2.5781572665318127,
+        "decompress_gb_s": 1.183406648298746
+      },
+      "verification": {
+        "particles": 531441000,
+        "position_bytes": 67103768,
+        "velocity_bytes": 1160818537,
+        "metadata_bytes": 4864,
+        "fields": {
+          "x": {
+            "max_error": 0.121490478515625,
+            "over_bound": 0,
+            "mse": 0.004918957495303359,
+            "psnr_db": 64.77279485622846,
+            "minimum": 5.701003757963008e-08,
+            "maximum": 121.5
+          },
+          "y": {
+            "max_error": 0.121490478515625,
+            "over_bound": 0,
+            "mse": 0.004919603055721167,
+            "psnr_db": 64.77222490831669,
+            "minimum": 3.420602183723531e-07,
+            "maximum": 121.5
+          },
+          "z": {
+            "max_error": 0.121490478515625,
+            "over_bound": 0,
+            "mse": 0.004922485034124262,
+            "psnr_db": 64.76968146555242,
+            "minimum": 6.841204367447062e-07,
+            "maximum": 121.5
+          },
+          "vx": {
+            "max_error": 0.19317245483398438,
+            "over_bound": 0,
+            "mse": 0.012438011399084315,
+            "psnr_db": 64.77192447041499,
+            "minimum": -91.25259399414062,
+            "maximum": 101.93164825439453
+          },
+          "vy": {
+            "max_error": 0.2384490966796875,
+            "over_bound": 0,
+            "mse": 0.01895302740733014,
+            "psnr_db": 64.77212926465222,
+            "minimum": -132.5071563720703,
+            "maximum": 105.96943664550781
+          },
+          "vz": {
+            "max_error": 0.21634674072265625,
+            "over_bound": 0,
+            "mse": 0.015600637585853524,
+            "psnr_db": 64.7720418784018,
+            "minimum": -119.3929672241211,
+            "maximum": 96.9651870727539
+          }
+        }
+      }
+    },
+    {
+      "case": "rel-1e-3",
+      "mode": "high",
+      "entropy": "token",
+      "bound": "rel",
+      "epsilon": 0.001,
+      "fields": 6,
+      "raw_bytes": 12754584000,
+      "compressed_bytes": 1161623328,
+      "compression_ratio": 10.979965443669188,
+      "positions_ratio": 96.94930013320227,
+      "velocities_ratio": 5.819553000607195,
+      "file_end_to_end": {
+        "compress_seconds": [
+          5.618440672755241
+        ],
+        "decompress_seconds": [
+          27.087408715859056
+        ],
+        "compress_gb_s": 2.270128803148018,
+        "decompress_gb_s": 0.4708676320349714
+      },
+      "verification": {
+        "particles": 531441000,
+        "position_bytes": 65779660,
+        "velocity_bytes": 1095838804,
+        "metadata_bytes": 4864,
+        "fields": {
+          "x": {
+            "max_error": 0.121490478515625,
+            "over_bound": 0,
+            "mse": 0.004918957495303359,
+            "psnr_db": 64.77279485622846,
+            "minimum": 5.701003757963008e-08,
+            "maximum": 121.5
+          },
+          "y": {
+            "max_error": 0.121490478515625,
+            "over_bound": 0,
+            "mse": 0.004919603055721167,
+            "psnr_db": 64.77222490831669,
+            "minimum": 3.420602183723531e-07,
+            "maximum": 121.5
+          },
+          "z": {
+            "max_error": 0.121490478515625,
+            "over_bound": 0,
+            "mse": 0.004922485034124262,
+            "psnr_db": 64.76968146555242,
+            "minimum": 6.841204367447062e-07,
+            "maximum": 121.5
+          },
+          "vx": {
+            "max_error": 0.19317245483398438,
+            "over_bound": 0,
+            "mse": 0.012438011399084315,
+            "psnr_db": 64.77192447041499,
+            "minimum": -91.25259399414062,
+            "maximum": 101.93164825439453
+          },
+          "vy": {
+            "max_error": 0.2384490966796875,
+            "over_bound": 0,
+            "mse": 0.01895302740733014,
+            "psnr_db": 64.77212926465222,
+            "minimum": -132.5071563720703,
+            "maximum": 105.96943664550781
+          },
+          "vz": {
+            "max_error": 0.21634674072265625,
+            "over_bound": 0,
+            "mse": 0.015600637585853524,
+            "psnr_db": 64.7720418784018,
+            "minimum": -119.3929672241211,
+            "maximum": 96.9651870727539
+          }
+        }
+      }
+    },
+    {
+      "case": "rel-1e-4",
+      "mode": "high",
+      "entropy": "golomb",
+      "bound": "rel",
+      "epsilon": 0.0001,
+      "fields": 6,
+      "raw_bytes": 12754584000,
+      "compressed_bytes": 2514596732,
+      "compression_ratio": 5.072218474512835,
+      "positions_ratio": 10.37591300030168,
+      "velocities_ratio": 3.3565263297070502,
+      "file_end_to_end": {
+        "compress_seconds": [
+          7.55974804982543
+        ],
+        "decompress_seconds": [
+          11.435764152556658
+        ],
+        "compress_gb_s": 1.68717051361183,
+        "decompress_gb_s": 1.115324155854377
+      },
+      "verification": {
+        "particles": 531441000,
+        "position_bytes": 614624660,
+        "velocity_bytes": 1899967816,
+        "metadata_bytes": 4256,
+        "fields": {
+          "x": {
+            "max_error": 0.01213836669921875,
+            "over_bound": 0,
+            "mse": 4.9084170557063054e-05,
+            "psnr_db": 84.78211098941424,
+            "minimum": 5.701003757963008e-08,
+            "maximum": 121.5
+          },
+          "y": {
+            "max_error": 0.01213836669921875,
+            "over_bound": 0,
+            "mse": 4.908688837372261e-05,
+            "psnr_db": 84.78187050452651,
+            "minimum": 3.420602183723531e-07,
+            "maximum": 121.5
+          },
+          "z": {
+            "max_error": 0.01213836669921875,
+            "over_bound": 0,
+            "mse": 4.908608802651826e-05,
+            "psnr_db": 84.78194129108175,
+            "minimum": 6.841204367447062e-07,
+            "maximum": 121.5
+          },
+          "vx": {
+            "max_error": 0.01930999755859375,
+            "over_bound": 0,
+            "mse": 0.0001242124802703397,
+            "psnr_db": 84.77778163692044,
+            "minimum": -91.25259399414062,
+            "maximum": 101.93164825439453
+          },
+          "vy": {
+            "max_error": 0.0238189697265625,
+            "over_bound": 0,
+            "mse": 0.00018909306860678815,
+            "psnr_db": 84.78215907446867,
+            "minimum": -132.5071563720703,
+            "maximum": 105.96943664550781
+          },
+          "vz": {
+            "max_error": 0.021625518798828125,
+            "over_bound": 0,
+            "mse": 0.00015581451914843775,
+            "psnr_db": 84.77738612071269,
+            "minimum": -119.3929672241211,
+            "maximum": 96.9651870727539
+          }
+        }
+      }
+    },
+    {
+      "case": "rel-1e-4",
+      "mode": "high",
+      "entropy": "token",
+      "bound": "rel",
+      "epsilon": 0.0001,
+      "fields": 6,
+      "raw_bytes": 12754584000,
+      "compressed_bytes": 2513712112,
+      "compression_ratio": 5.074003478406281,
+      "positions_ratio": 10.390868420447198,
+      "velocities_ratio": 3.3565263297070502,
+      "file_end_to_end": {
+        "compress_seconds": [
+          10.44610846415162
+        ],
+        "decompress_seconds": [
+          27.22940706834197
+        ],
+        "compress_gb_s": 1.2209890452287069,
+        "decompress_gb_s": 0.46841210930475985
+      },
+      "verification": {
+        "particles": 531441000,
+        "position_bytes": 613740040,
+        "velocity_bytes": 1899967816,
+        "metadata_bytes": 4256,
+        "fields": {
+          "x": {
+            "max_error": 0.01213836669921875,
+            "over_bound": 0,
+            "mse": 4.9084170557063054e-05,
+            "psnr_db": 84.78211098941424,
+            "minimum": 5.701003757963008e-08,
+            "maximum": 121.5
+          },
+          "y": {
+            "max_error": 0.01213836669921875,
+            "over_bound": 0,
+            "mse": 4.908688837372261e-05,
+            "psnr_db": 84.78187050452651,
+            "minimum": 3.420602183723531e-07,
+            "maximum": 121.5
+          },
+          "z": {
+            "max_error": 0.01213836669921875,
+            "over_bound": 0,
+            "mse": 4.908608802651826e-05,
+            "psnr_db": 84.78194129108175,
+            "minimum": 6.841204367447062e-07,
+            "maximum": 121.5
+          },
+          "vx": {
+            "max_error": 0.01930999755859375,
+            "over_bound": 0,
+            "mse": 0.0001242124802703397,
+            "psnr_db": 84.77778163692044,
+            "minimum": -91.25259399414062,
+            "maximum": 101.93164825439453
+          },
+          "vy": {
+            "max_error": 0.0238189697265625,
+            "over_bound": 0,
+            "mse": 0.00018909306860678815,
+            "psnr_db": 84.78215907446867,
+            "minimum": -132.5071563720703,
+            "maximum": 105.96943664550781
+          },
+          "vz": {
+            "max_error": 0.021625518798828125,
+            "over_bound": 0,
+            "mse": 0.00015581451914843775,
+            "psnr_db": 84.77738612071269,
+            "minimum": -119.3929672241211,
+            "maximum": 96.9651870727539
+          }
+        }
+      }
+    },
+    {
+      "case": "rel-min-1e-3",
+      "mode": "high",
+      "entropy": "golomb",
+      "bound": "rel-min",
+      "epsilon": 0.001,
+      "fields": 6,
+      "raw_bytes": 12754584000,
+      "compressed_bytes": 1243186313,
+      "compression_ratio": 10.25959171736795,
+      "positions_ratio": 95.03627277681336,
+      "velocities_ratio": 5.422509161620592,
+      "file_end_to_end": {
+        "compress_seconds": [
+          4.853517096489668
+        ],
+        "decompress_seconds": [
+          10.777481878176332
+        ],
+        "compress_gb_s": 2.6279054439150573,
+        "decompress_gb_s": 1.1834475013896488
+      },
+      "verification": {
+        "particles": 531441000,
+        "position_bytes": 67103768,
+        "velocity_bytes": 1176077681,
+        "metadata_bytes": 4864,
+        "fields": {
+          "x": {
+            "max_error": 0.121490478515625,
+            "over_bound": 0,
+            "mse": 0.00491895749530336,
+            "psnr_db": 64.77279485622846,
+            "minimum": 5.701003757963008e-08,
+            "maximum": 121.5
+          },
+          "y": {
+            "max_error": 0.121490478515625,
+            "over_bound": 0,
+            "mse": 0.004919603055721166,
+            "psnr_db": 64.77222490831669,
+            "minimum": 3.420602183723531e-07,
+            "maximum": 121.5
+          },
+          "z": {
+            "max_error": 0.121490478515625,
+            "over_bound": 0,
+            "mse": 0.004922485034124266,
+            "psnr_db": 64.76968146555242,
+            "minimum": 6.841204367447062e-07,
+            "maximum": 121.5
+          },
+          "vx": {
+            "max_error": 0.19317245483398438,
+            "over_bound": 0,
+            "mse": 0.012438011399084318,
+            "psnr_db": 64.77192447041499,
+            "minimum": -91.25259399414062,
+            "maximum": 101.93164825439453
+          },
+          "vy": {
+            "max_error": 0.19315719604492188,
+            "over_bound": 0,
+            "mse": 0.012435850536664012,
+            "psnr_db": 66.60216023363245,
+            "minimum": -132.5071563720703,
+            "maximum": 105.96943664550781
+          },
+          "vz": {
+            "max_error": 0.19317245483398438,
+            "over_bound": 0,
+            "mse": 0.012437717449304808,
+            "psnr_db": 65.75605849218373,
+            "minimum": -119.3929672241211,
+            "maximum": 96.9651870727539
+          }
+        }
+      }
+    },
+    {
+      "case": "rel-min-1e-3",
+      "mode": "high",
+      "entropy": "token",
+      "bound": "rel-min",
+      "epsilon": 0.001,
+      "fields": 6,
+      "raw_bytes": 12754584000,
+      "compressed_bytes": 1185699336,
+      "compression_ratio": 10.757013698791512,
+      "positions_ratio": 96.94930013320227,
+      "velocities_ratio": 5.694443837751473,
+      "file_end_to_end": {
+        "compress_seconds": [
+          5.615030189976096
+        ],
+        "decompress_seconds": [
+          27.984868098050356
+        ],
+        "compress_gb_s": 2.271507644387981,
+        "decompress_gb_s": 0.4557671651448157
+      },
+      "verification": {
+        "particles": 531441000,
+        "position_bytes": 65779660,
+        "velocity_bytes": 1119914812,
+        "metadata_bytes": 4864,
+        "fields": {
+          "x": {
+            "max_error": 0.121490478515625,
+            "over_bound": 0,
+            "mse": 0.00491895749530336,
+            "psnr_db": 64.77279485622846,
+            "minimum": 5.701003757963008e-08,
+            "maximum": 121.5
+          },
+          "y": {
+            "max_error": 0.121490478515625,
+            "over_bound": 0,
+            "mse": 0.004919603055721166,
+            "psnr_db": 64.77222490831669,
+            "minimum": 3.420602183723531e-07,
+            "maximum": 121.5
+          },
+          "z": {
+            "max_error": 0.121490478515625,
+            "over_bound": 0,
+            "mse": 0.004922485034124266,
+            "psnr_db": 64.76968146555242,
+            "minimum": 6.841204367447062e-07,
+            "maximum": 121.5
+          },
+          "vx": {
+            "max_error": 0.19317245483398438,
+            "over_bound": 0,
+            "mse": 0.012438011399084318,
+            "psnr_db": 64.77192447041499,
+            "minimum": -91.25259399414062,
+            "maximum": 101.93164825439453
+          },
+          "vy": {
+            "max_error": 0.19315719604492188,
+            "over_bound": 0,
+            "mse": 0.012435850536664012,
+            "psnr_db": 66.60216023363245,
+            "minimum": -132.5071563720703,
+            "maximum": 105.96943664550781
+          },
+          "vz": {
+            "max_error": 0.19317245483398438,
+            "over_bound": 0,
+            "mse": 0.012437717449304808,
+            "psnr_db": 65.75605849218373,
+            "minimum": -119.3929672241211,
+            "maximum": 96.9651870727539
+          }
+        }
+      }
+    },
+    {
+      "case": "rel-min-1e-4",
+      "mode": "high",
+      "entropy": "golomb",
+      "bound": "rel-min",
+      "epsilon": 0.0001,
+      "fields": 6,
+      "raw_bytes": 12754584000,
+      "compressed_bytes": 2545542068,
+      "compression_ratio": 5.010557146290305,
+      "positions_ratio": 10.37591300030168,
+      "velocities_ratio": 3.3027337316515415,
+      "file_end_to_end": {
+        "compress_seconds": [
+          7.7313600312918425
+        ],
+        "decompress_seconds": [
+          12.906763568520546
+        ],
+        "compress_gb_s": 1.6497206116876206,
+        "decompress_gb_s": 0.9882093161687946
+      },
+      "verification": {
+        "particles": 531441000,
+        "position_bytes": 614624660,
+        "velocity_bytes": 1930913152,
+        "metadata_bytes": 4256,
+        "fields": {
+          "x": {
+            "max_error": 0.01213836669921875,
+            "over_bound": 0,
+            "mse": 4.9084170557063054e-05,
+            "psnr_db": 84.78211098941424,
+            "minimum": 5.701003757963008e-08,
+            "maximum": 121.5
+          },
+          "y": {
+            "max_error": 0.01213836669921875,
+            "over_bound": 0,
+            "mse": 4.908688837372262e-05,
+            "psnr_db": 84.7818705045265,
+            "minimum": 3.420602183723531e-07,
+            "maximum": 121.5
+          },
+          "z": {
+            "max_error": 0.01213836669921875,
+            "over_bound": 0,
+            "mse": 4.908608802651826e-05,
+            "psnr_db": 84.78194129108175,
+            "minimum": 6.841204367447062e-07,
+            "maximum": 121.5
+          },
+          "vx": {
+            "max_error": 0.01930999755859375,
+            "over_bound": 0,
+            "mse": 0.00012421248027033967,
+            "psnr_db": 84.77778163692044,
+            "minimum": -91.25259399414062,
+            "maximum": 101.93164825439453
+          },
+          "vy": {
+            "max_error": 0.019290924072265625,
+            "over_bound": 0,
+            "mse": 0.00012400946774124996,
+            "psnr_db": 86.61436673615185,
+            "minimum": -132.5071563720703,
+            "maximum": 105.96943664550781
+          },
+          "vz": {
+            "max_error": 0.019306182861328125,
+            "over_bound": 0,
+            "mse": 0.00012421176672286087,
+            "psnr_db": 85.76183796830253,
+            "minimum": -119.3929672241211,
+            "maximum": 96.9651870727539
+          }
+        }
+      }
+    },
+    {
+      "case": "rel-min-1e-4",
+      "mode": "high",
+      "entropy": "token",
+      "bound": "rel-min",
+      "epsilon": 0.0001,
+      "fields": 6,
+      "raw_bytes": 12754584000,
+      "compressed_bytes": 2544657448,
+      "compression_ratio": 5.012299007092133,
+      "positions_ratio": 10.390868420447198,
+      "velocities_ratio": 3.3027337316515415,
+      "file_end_to_end": {
+        "compress_seconds": [
+          11.35685889609158
+        ],
+        "decompress_seconds": [
+          28.972200337797403
+        ],
+        "compress_gb_s": 1.123073212117608,
+        "decompress_gb_s": 0.44023525487500687
+      },
+      "verification": {
+        "particles": 531441000,
+        "position_bytes": 613740040,
+        "velocity_bytes": 1930913152,
+        "metadata_bytes": 4256,
+        "fields": {
+          "x": {
+            "max_error": 0.01213836669921875,
+            "over_bound": 0,
+            "mse": 4.9084170557063054e-05,
+            "psnr_db": 84.78211098941424,
+            "minimum": 5.701003757963008e-08,
+            "maximum": 121.5
+          },
+          "y": {
+            "max_error": 0.01213836669921875,
+            "over_bound": 0,
+            "mse": 4.908688837372262e-05,
+            "psnr_db": 84.7818705045265,
+            "minimum": 3.420602183723531e-07,
+            "maximum": 121.5
+          },
+          "z": {
+            "max_error": 0.01213836669921875,
+            "over_bound": 0,
+            "mse": 4.908608802651826e-05,
+            "psnr_db": 84.78194129108175,
+            "minimum": 6.841204367447062e-07,
+            "maximum": 121.5
+          },
+          "vx": {
+            "max_error": 0.01930999755859375,
+            "over_bound": 0,
+            "mse": 0.00012421248027033967,
+            "psnr_db": 84.77778163692044,
+            "minimum": -91.25259399414062,
+            "maximum": 101.93164825439453
+          },
+          "vy": {
+            "max_error": 0.019290924072265625,
+            "over_bound": 0,
+            "mse": 0.00012400946774124996,
+            "psnr_db": 86.61436673615185,
+            "minimum": -132.5071563720703,
+            "maximum": 105.96943664550781
+          },
+          "vz": {
+            "max_error": 0.019306182861328125,
+            "over_bound": 0,
+            "mse": 0.00012421176672286087,
+            "psnr_db": 85.76183796830253,
+            "minimum": -119.3929672241211,
+            "maximum": 96.9651870727539
+          }
+        }
+      }
+    }
+  ],
+  "references": [],
+  "unsupported_cases": [
+    {
+      "case": "rel-min-1e-5",
+      "reason": "Velocity grid exceeds signed 16-bit quantized values"
+    }
+  ]
+}
