@@ -13,6 +13,9 @@ constexpr int codes_per_superblock = superblock / warp_size;
 constexpr uint32_t max_chunk = 1u << 28;
 constexpr uint32_t min_chunk = 1u << 20;
 constexpr uint32_t cell_limit = 1u << 21;
+constexpr int token_symbols = 252;
+constexpr int token_code_bits = 12;
+constexpr int gap_token_contexts = 9;
 
 constexpr uint32_t superblocks(uint32_t count) {
     return (count + superblock - 1) / superblock;
@@ -40,6 +43,7 @@ struct Stream {
     std::vector<uint8_t> codes;
     std::vector<uint16_t> sizes;
     std::vector<uint32_t> words;
+    bool token{};
 };
 
 struct Exception {

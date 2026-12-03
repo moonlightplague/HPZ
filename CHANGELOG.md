@@ -20,3 +20,9 @@
   tile-aware verification, and the `--fast` and `--tile` CLI options.
 - Tune the default 32-bit position tile and document full HACC validation
   and kernel throughput.
+- Add opt-in canonical token Huffman coding for HIGH position streams and
+  K-scheme velocity gaps, with per-stream size selection and v1 compatibility.
+- Add order-aware error and storage statistics, HACC benchmark runners, and
+  power-spectrum and halo-catalog comparison tools.
+- Record the full HACC benchmark matrix, device and host throughput samples,
+  reference codec results, and power-spectrum measurements.

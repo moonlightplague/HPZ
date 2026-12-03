@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -25,9 +26,9 @@ namespace fs = std::filesystem;
 constexpr const char *field_names[] = {"xx.f32", "yy.f32", "zz.f32", "vx.f32", "vy.f32", "vz.f32"};
 
 void usage(std::ostream &out) {
-    out << "hpz -x -i INPUT -o FILE [-m abs|rel|rel-min] [-e BOUND] [-E VELOCITY_BOUND]\n"
+    out << "hpz -x -i INPUT -o FILE [-m abs|rel|rel-min] [-e BOUND] [-E VELOCITY_BOUND] [--entropy golomb|token]\n"
            "       [--pos-only] [--fast [--tile SIZE]] [--chunk PARTICLES] [--domain LO,HI,LO,HI,LO,HI] [--device N] [--streams N]\n"
-           "hpz -d -i FILE -o DIRECTORY [-v ORIGINAL] [--device N] [--streams N]\n"
+           "hpz -d -i FILE -o DIRECTORY [-v ORIGINAL [--stats FILE]] [--device N] [--streams N]\n"
            "Input is a directory of float32 fields or an interleaved float32 file.\n"
            "Interleaved records contain XYZ VX VY VZ, or XYZ with --pos-only.\n";
 }
@@ -119,7 +120,7 @@ std::array<double, 6> parse_domain(const std::string &arg) {
 
 struct Command {
     hpz::Options options;
-    fs::path input, output, original;
+    fs::path input, output, original, stats;
     std::optional<double> velocity_bound;
     bool compress = false, decompress = false, encoding_options = false, tile_selected = false;
 };
@@ -148,6 +149,8 @@ Command parse(int argc, char **argv) {
             command.options.streams = integer(value(), INT32_MAX);
         else if (arg == "-v")
             command.original = value();
+        else if (arg == "--stats")
+            command.stats = value();
         else if (arg == "--pos-only") {
             command.encoding_options = true;
             command.options.positions_only = true;
@@ -168,6 +171,15 @@ Command parse(int argc, char **argv) {
         } else if (arg == "-E") {
             command.encoding_options = true;
             command.velocity_bound = number(value());
+        } else if (arg == "--entropy") {
+            command.encoding_options = true;
+            const std::string entropy = value();
+            if (entropy == "golomb")
+                command.options.entropy = hpz::Entropy::Golomb;
+            else if (entropy == "token")
+                command.options.entropy = hpz::Entropy::Token;
+            else
+                throw std::invalid_argument("Entropy mode must be golomb or token");
         } else if (arg == "--fast") {
             command.encoding_options = true;
             command.options.mode = hpz::Mode::Fast;
@@ -191,6 +203,8 @@ Command parse(int argc, char **argv) {
         throw std::invalid_argument("Compression options require -x");
     if (command.compress && !command.original.empty())
         throw std::invalid_argument("Verification requires -d");
+    if (!command.stats.empty() && (!command.decompress || command.original.empty()))
+        throw std::invalid_argument("--stats requires -d and -v");
     if (command.velocity_bound && command.options.positions_only)
         throw std::invalid_argument("-E requires velocity fields");
     if (command.tile_selected && command.options.mode != hpz::Mode::Fast)
@@ -255,6 +269,46 @@ void compress_particles(const Command &command) {
               << std::fixed << std::setprecision(2) << raw_bytes / file.size() << "x compression\n";
 }
 
+void write_stats(const fs::path &path, const hpz::VerificationStats &stats, int channels) {
+    std::ofstream output(path);
+    if (!output)
+        throw std::runtime_error("Cannot open " + path.string() + " for writing");
+    const char *names[] = {"x", "y", "z", "vx", "vy", "vz"};
+    auto number = [&](double value) {
+        if (std::isfinite(value))
+            output << value;
+        else
+            output << "null";
+    };
+
+    output << std::setprecision(17)
+           << "{\n  \"particles\": " << stats.particles
+           << ",\n  \"position_bytes\": " << stats.position_bytes
+           << ",\n  \"velocity_bytes\": " << stats.velocity_bytes
+           << ",\n  \"metadata_bytes\": " << stats.metadata_bytes
+           << ",\n  \"fields\": {";
+    for (int axis = 0; axis < channels; ++axis) {
+        const auto &field = stats.fields[axis];
+        const double mse = stats.particles ? field.squared_error_sum / stats.particles : 0;
+        const double range = double(field.maximum) - field.minimum;
+        if (axis)
+            output << ',';
+        output << "\n    \"" << names[axis] << "\": {\"max_error\": " << field.maximum_error
+               << ", \"over_bound\": " << field.over_bound << ", \"mse\": " << mse << ", \"psnr_db\": ";
+        number(mse > 0 && range > 0 ? 20 * std::log10(range) - 10 * std::log10(mse) :
+               std::numeric_limits<double>::infinity());
+        output << ", \"minimum\": ";
+        number(field.minimum);
+        output << ", \"maximum\": ";
+        number(field.maximum);
+        output << '}';
+    }
+    output << "\n  }\n}\n";
+    output.close();
+    if (!output)
+        throw std::runtime_error("Cannot write " + path.string());
+}
+
 void decompress_particles(const Command &command) {
     const MappedFile file(command.input);
     const auto info = hpz::inspect(file.bytes(), file.size());
@@ -277,7 +331,13 @@ void decompress_particles(const Command &command) {
         hpz::decompress(file.bytes(), file.size(), out, false, command.options.streams);
     } else {
         const ParticleInput original(command.original, info.positions_only);
-        hpz::decompress_verified(file.bytes(), file.size(), original.view(), out, command.options.streams);
+        if (command.stats.empty()) {
+            hpz::decompress_verified(file.bytes(), file.size(), original.view(), out, command.options.streams);
+        } else {
+            const auto stats = hpz::decompress_with_stats(file.bytes(), file.size(), original.view(),
+                                                          out, command.options.streams);
+            write_stats(command.stats, stats, channels);
+        }
     }
     fs::create_directories(command.output);
     for (int axis = 0; axis < channels; ++axis)

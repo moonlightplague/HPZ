@@ -1,0 +1,110 @@
+{
+  "dataset": "EXASKY-HACC-data-medium-size",
+  "particles": 33554432,
+  "epsilon": 0.001,
+  "gpu": "NVIDIA GeForce RTX 5090 (shared)",
+  "samples": {
+    "golomb": {
+      "api_spans": [
+        {
+          "compress_ms": 142.858,
+          "decompress_ms": 57.3566,
+          "compressed_bytes": 66879148
+        },
+        {
+          "compress_ms": 134.719,
+          "decompress_ms": 41.5599,
+          "compressed_bytes": 66879148
+        },
+        {
+          "compress_ms": 140.365,
+          "decompress_ms": 59.7053,
+          "compressed_bytes": 66879148
+        },
+        {
+          "compress_ms": 132.56,
+          "decompress_ms": 41.7067,
+          "compressed_bytes": 66879148
+        },
+        {
+          "compress_ms": 140.213,
+          "decompress_ms": 57.4667,
+          "compressed_bytes": 66879148
+        }
+      ],
+      "kernels": {
+        "compress": {
+          "kernel_ns": [
+            6447591,
+            6385928,
+            6504102,
+            6392520,
+            6493224
+          ],
+          "median_kernel_gb_s": 124.90034929324766
+        },
+        "decompress": {
+          "kernel_ns": [
+            1720275,
+            1710547,
+            1719763,
+            1708435,
+            1720851
+          ],
+          "median_kernel_gb_s": 468.26589942916553
+        }
+      }
+    },
+    "token": {
+      "api_spans": [
+        {
+          "compress_ms": 147.974,
+          "decompress_ms": 58.2488,
+          "compressed_bytes": 64618965
+        },
+        {
+          "compress_ms": 146.458,
+          "decompress_ms": 62.1175,
+          "compressed_bytes": 64618965
+        },
+        {
+          "compress_ms": 147.453,
+          "decompress_ms": 45.6473,
+          "compressed_bytes": 64618965
+        },
+        {
+          "compress_ms": 146.821,
+          "decompress_ms": 43.9155,
+          "compressed_bytes": 64618965
+        },
+        {
+          "compress_ms": 159.141,
+          "decompress_ms": 57.8827,
+          "compressed_bytes": 64618965
+        }
+      ],
+      "kernels": {
+        "compress": {
+          "kernel_ns": [
+            9288006,
+            7721462,
+            7121391,
+            7125997,
+            8027252
+          ],
+          "median_kernel_gb_s": 104.29454525580778
+        },
+        "decompress": {
+          "kernel_ns": [
+            4283152,
+            4303758,
+            4279087,
+            4275407,
+            4301742
+          ],
+          "median_kernel_gb_s": 188.01722843363953
+        }
+      }
+    }
+  }
+}
