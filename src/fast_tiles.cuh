@@ -11,9 +11,6 @@
 
 namespace hpz::detail {
 
-constexpr int tile_threads = 256;
-constexpr int tile_run_items = superblock / tile_threads;
-
 struct TileLayout {
     uint32_t blocks{}, runs{}, particles{}, codes{}, cell_words{}, count_words{};
 };
@@ -32,33 +29,33 @@ struct TileSlots {
     TileLayout *layouts;
 };
 
-template<class Key, int Tile>
+template<class Key, int Tile, int Threads>
 struct PositionTileScratch {
-    using Scan = cub::BlockScan<uint32_t, tile_threads>;
+    using Scan = cub::BlockScan<uint32_t, Threads>;
     uint16_t starts[Tile + 1];
     uint32_t masks[Tile / warp_size], ranks[Tile / warp_size];
     union {
         typename Scan::TempStorage run_scan;
-        typename WriteScan<tile_run_items>::TempStorage word_scan;
+        typename WriteScan<superblock / Threads>::TempStorage word_scan;
     };
     uint32_t bits[2][codes_per_superblock];
     uint32_t words[superblock * sizeof(Key) / sizeof(uint32_t)];
 };
 
-template<class Key, int Tile, bool HasVelocity>
+template<class Key, int Tile, bool HasVelocity, int Threads>
 struct TileRuns {
     Key cells[Tile];
     union {
-        PositionTileScratch<Key, Tile> position;
+        PositionTileScratch<Key, Tile, Threads> position;
         std::conditional_t<HasVelocity, VelocityPlanScratch<uint32_t>, uint8_t> narrow_velocities;
         std::conditional_t<HasVelocity, VelocityPlanScratch<uint64_t>, uint8_t> wide_velocities;
     };
 };
 
-template<class Key, int Tile, bool HasVelocity>
-__device__ uint32_t tile_run_starts(TileRuns<Key, Tile, HasVelocity> &tile, uint32_t n, int shift) {
+template<class Key, int Tile, bool HasVelocity, int Threads>
+__device__ uint32_t tile_run_starts(TileRuns<Key, Tile, HasVelocity, Threads> &tile, uint32_t n, int shift) {
     const uint32_t lane = threadIdx.x % warp_size;
-    for (int stripe = 0; stripe < Tile; stripe += tile_threads) {
+    for (int stripe = 0; stripe < Tile; stripe += Threads) {
         const uint32_t i = stripe + threadIdx.x;
         const bool start = i < n && (i == 0 || (tile.cells[i] >> shift) != (tile.cells[i - 1] >> shift));
         const uint32_t flags = __ballot_sync(full_warp, start);
@@ -68,14 +65,14 @@ __device__ uint32_t tile_run_starts(TileRuns<Key, Tile, HasVelocity> &tile, uint
     __syncthreads();
     const uint32_t flagged = threadIdx.x < Tile / warp_size ? __popc(tile.position.masks[threadIdx.x]) : 0;
     uint32_t rank, runs;
-    typename PositionTileScratch<Key, Tile>::Scan(tile.position.run_scan).ExclusiveSum(flagged, rank, runs);
+    typename PositionTileScratch<Key, Tile, Threads>::Scan(tile.position.run_scan).ExclusiveSum(flagged, rank, runs);
     if (threadIdx.x < Tile / warp_size)
         tile.position.ranks[threadIdx.x] = rank;
     if (threadIdx.x == 0)
         tile.position.starts[runs] = n;
     __syncthreads();
 
-    for (int stripe = 0; stripe < Tile; stripe += tile_threads) {
+    for (int stripe = 0; stripe < Tile; stripe += Threads) {
         const uint32_t i = stripe + threadIdx.x;
         const uint32_t flags = tile.position.masks[i / warp_size];
         const uint32_t bit = 1u << lane;
@@ -86,26 +83,26 @@ __device__ uint32_t tile_run_starts(TileRuns<Key, Tile, HasVelocity> &tile, uint
     return runs;
 }
 
-template<class Key, int Tile, bool HasVelocity>
-__device__ uint64_t cell_residual(const TileRuns<Key, Tile, HasVelocity> &tile, uint32_t i, uint32_t begin, int shift) {
+template<class Key, int Tile, bool HasVelocity, int Threads>
+__device__ uint64_t cell_residual(const TileRuns<Key, Tile, HasVelocity, Threads> &tile, uint32_t i, uint32_t begin, int shift) {
     const Key key = tile.cells[tile.position.starts[i]] >> shift;
     return i == begin ? uint64_t(key) : uint64_t(key) - (tile.cells[tile.position.starts[i - 1]] >> shift) - 1;
 }
 
-template<class Key, int Tile, bool HasVelocity>
-__device__ uint32_t run_residual(const TileRuns<Key, Tile, HasVelocity> &tile, uint32_t i) {
+template<class Key, int Tile, bool HasVelocity, int Threads>
+__device__ uint32_t run_residual(const TileRuns<Key, Tile, HasVelocity, Threads> &tile, uint32_t i) {
     return tile.position.starts[i + 1] - tile.position.starts[i] - 1;
 }
 
-template<class Key, int Tile, bool HasVelocity>
-__device__ void encode_tile_block(TileRuns<Key, Tile, HasVelocity> &tile, uint32_t begin, uint32_t valid,
+template<class Key, int Tile, bool HasVelocity, int Threads>
+__device__ void encode_tile_block(TileRuns<Key, Tile, HasVelocity, Threads> &tile, uint32_t begin, uint32_t valid,
                                   uint32_t slot, TileSlots output, int shift) {
     const uint32_t codes = (valid + warp_size - 1) / warp_size;
     const uint32_t warp = threadIdx.x / warp_size;
     const uint32_t lane = threadIdx.x % warp_size;
     uint8_t *cell_codes = output.cell_codes + slot * codes_per_superblock;
     uint8_t *count_codes = output.count_codes + slot * codes_per_superblock;
-    for (uint32_t task = warp; task < 2 * codes; task += tile_threads / warp_size) {
+    for (uint32_t task = warp; task < 2 * codes; task += Threads / warp_size) {
         const bool count = task >= codes;
         const uint32_t group = count ? task - codes : task;
         const uint32_t first = group * warp_size;
@@ -136,6 +133,7 @@ __device__ void encode_tile_block(TileRuns<Key, Tile, HasVelocity> &tile, uint32
         output.layouts[slot] = {1, valid, uint32_t(tile.position.starts[begin + valid] - tile.position.starts[begin]),
                                 codes, cells, counts};
 
+    constexpr int tile_run_items = superblock / Threads;
     const uint32_t offset = threadIdx.x * tile_run_items;
     const uint32_t code_index = offset / warp_size;
     if (cells) {
@@ -169,24 +167,27 @@ __device__ void encode_tile_block(TileRuns<Key, Tile, HasVelocity> &tile, uint32
 
 template<class Key, int Tile, bool TrackRows, bool HasVelocity>
 struct TileSort {
-    static constexpr int items = Tile / tile_threads;
+    // Eight keys per thread allow two resident blocks for the default 32-bit position tile.
+    static constexpr int threads = sizeof(Key) == 4 && Tile == 4096 && !TrackRows && !HasVelocity ? 512 : 256;
+    static constexpr int items = Tile / threads;
     using Row = std::conditional_t<TrackRows, uint32_t, cub::NullType>;
-    using Sort = cub::BlockRadixSort<Key, tile_threads, items, Row, 5>;
-    using Exchange = cub::BlockExchange<Key, tile_threads, items>;
+    using Sort = cub::BlockRadixSort<Key, threads, items, Row, 5>;
+    using Exchange = cub::BlockExchange<Key, threads, items>;
     union Scratch {
         typename Sort::TempStorage sort;
         typename Exchange::TempStorage exchange;
-        TileRuns<Key, Tile, HasVelocity> runs;
+        TileRuns<Key, Tile, HasVelocity, threads> runs;
     };
 };
 
 template<class Key, int Tile, bool TrackRows, bool HasVelocity>
-__global__ void __launch_bounds__(tile_threads, 2)
+__global__ void __launch_bounds__(TileSort<Key, Tile, TrackRows, HasVelocity>::threads, 2)
 encode_tiles(Channels<const float> input, uint32_t n, Extent grid, PositionParams position,
              VelocityParams velocity, TileSlots output, Key *sorted_keys, uint32_t *sorted_rows,
              uint8_t *exception_masks, uint32_t *status, VelocityPlans plan) {
     using Sort = TileSort<Key, Tile, TrackRows, HasVelocity>;
     constexpr int items = Sort::items;
+    constexpr int block_threads = Sort::threads;
     extern __shared__ __align__(16) unsigned char bytes[];
     auto &scratch = *reinterpret_cast<typename Sort::Scratch *>(bytes);
     const uint32_t begin = blockIdx.x * Tile;
@@ -196,7 +197,7 @@ encode_tiles(Channels<const float> input, uint32_t n, Extent grid, PositionParam
     uint32_t errors = 0;
 #pragma unroll
     for (int j = 0; j < items; ++j) {
-        const uint32_t i = j * tile_threads + threadIdx.x;
+        const uint32_t i = j * block_threads + threadIdx.x;
         keys[j] = ~Key(0);
         if (i < valid) {
             const auto particle = quantize_particle<Key, HasVelocity>(input, begin + i, grid, position, velocity);
@@ -222,7 +223,7 @@ encode_tiles(Channels<const float> input, uint32_t n, Extent grid, PositionParam
     __syncthreads();
 #pragma unroll
     for (int j = 0; j < items; ++j) {
-        const uint32_t i = j * tile_threads + threadIdx.x;
+        const uint32_t i = j * block_threads + threadIdx.x;
         scratch.runs.cells[i] = keys[j];
         if (i < valid) {
             if constexpr (HasVelocity) {
@@ -302,13 +303,14 @@ __global__ void compact_tiles(TileSlots input, const TileLayout *offsets, Packed
 template<class Key, int Tile, bool TrackRows, bool HasVelocity>
 void run_tiles(Channels<const float> input, const Chunk &chunk, Extent grid, TileSlots output,
                Key *keys, uint32_t *rows, uint8_t *masks, uint32_t *status, VelocityPlans plan) {
-    constexpr int shared = sizeof(typename TileSort<Key, Tile, TrackRows, HasVelocity>::Scratch);
+    using Sort = TileSort<Key, Tile, TrackRows, HasVelocity>;
+    constexpr int shared = sizeof(typename Sort::Scratch);
     const uint32_t tiles = (chunk.n + Tile - 1) / Tile;
     if constexpr (shared > 48 * 1024) {
         cuda_check(cudaFuncSetAttribute(encode_tiles<Key, Tile, TrackRows, HasVelocity>,
                                         cudaFuncAttributeMaxDynamicSharedMemorySize, shared));
     }
-    encode_tiles<Key, Tile, TrackRows, HasVelocity><<<tiles, tile_threads, shared, cuda_stream()>>>(
+    encode_tiles<Key, Tile, TrackRows, HasVelocity><<<tiles, Sort::threads, shared, cuda_stream()>>>(
         input, chunk.n, grid, chunk.position, chunk.velocity, output, keys, rows, masks, status, plan);
     cuda_check(cudaGetLastError());
 }

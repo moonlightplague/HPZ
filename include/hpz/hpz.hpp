@@ -32,8 +32,9 @@ struct Fields {
     bool on_device = false;
 };
 
-// HIGH compression accepts finite positions and, unless positions_only is set,
+// Compression accepts finite positions and, unless positions_only is set,
 // finite velocities. Values that cannot meet the bound are stored losslessly.
+// FAST sorts each tile separately and accepts 1024, 2048, or 4096 rows per tile.
 std::vector<uint8_t> compress(const Fields &fields, const Options &options);
 
 struct FileInfo {

@@ -18,3 +18,5 @@
 - Add FAST tile-local compression with fused quantization, radix sorting,
   position coding, and K-scheme velocity planning. Add FAST v1 records,
   tile-aware verification, and the `--fast` and `--tile` CLI options.
+- Tune the default 32-bit position tile and document full HACC validation
+  and kernel throughput.

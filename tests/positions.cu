@@ -358,25 +358,30 @@ void fast_positions() {
     for (uint32_t row = 0; row < n; ++row) {
         const uint32_t id = (row * 97) % n;
         source_row[id] = row;
-        x[row] = id;
-        y[row] = id % 31;
+        x[row] = id % 128;
+        y[row] = id / 128;
         z[row] = 10 * (id % 33);
     }
     const hpz::Fields input{x.data(), y.data(), z.data(), nullptr, nullptr, nullptr, n};
     auto options = position_options();
     options.mode = hpz::Mode::Fast;
     options.eb_mode = hpz::EbMode::Abs;
-    options.eps_pos = 0.02;
 
     std::vector<float> ox(n), oy(n), oz(n);
     float *out[6] = {ox.data(), oy.data(), oz.data()};
-    for (uint32_t tile : {1024, 2048, 4096}) {
+    struct TestCase {
+        uint32_t tile;
+        double bound;
+    };
+    constexpr TestCase cases[] = {{1024, 0.25}, {2048, 0.25}, {4096, 0.25}, {4096, 0.02}};
+    for (const auto &[tile, bound] : cases) {
         options.tile = tile;
+        options.eps_pos = bound;
         const auto encoded = hpz::compress(input, options);
         hpz::decompress_verified(encoded.data(), encoded.size(), input, out);
         std::vector<bool> seen(n);
         for (uint32_t row = 0; row < n; ++row) {
-            const uint32_t id = std::lround(ox[row]);
+            const uint32_t id = std::lround(oy[row]) * 128 + std::lround(ox[row]);
             check(id < n && !seen[id], "FAST rows preserve the position bijection");
             seen[id] = true;
             const uint32_t from = source_row[id];
@@ -395,6 +400,7 @@ void edge_cases() {
     const auto empty = hpz::compress({}, options);
     check(hpz::inspect(empty.data(), empty.size()).particles == 0, "Empty HPZ file");
     hpz::decompress(empty.data(), empty.size(), nullptr, false);
+    check(morton32(2047, 2047, 1023) == morton(2047, 2047, 1023), "32-bit Morton high bits");
 
     float x[2] = {0, std::nextafter(1.0f, 0.0f)};
     hpz::Fields fields{x, x, x, nullptr, nullptr, nullptr, 2};
