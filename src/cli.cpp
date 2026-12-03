@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -21,14 +22,14 @@
 namespace {
 
 namespace fs = std::filesystem;
-constexpr const char *field_names[] = {"xx.f32", "yy.f32", "zz.f32"};
+constexpr const char *field_names[] = {"xx.f32", "yy.f32", "zz.f32", "vx.f32", "vy.f32", "vz.f32"};
 
 void usage(std::ostream &out) {
-    out << "hpz -x -i INPUT -o FILE [-m abs|rel|rel-min] [-e BOUND]\n"
+    out << "hpz -x -i INPUT -o FILE [-m abs|rel|rel-min] [-e BOUND] [-E VELOCITY_BOUND]\n"
            "       [--pos-only] [--chunk PARTICLES] [--domain LO,HI,LO,HI,LO,HI] [--device N]\n"
-           "hpz -d -i FILE -o DIRECTORY [--device N]\n"
-           "INPUT is a directory containing xx.f32, yy.f32, zz.f32 or a file\n"
-           "containing interleaved float32 XYZ triples. Output rows are in codec order.\n";
+           "hpz -d -i FILE -o DIRECTORY [-v ORIGINAL] [--device N]\n"
+           "Input is a directory of float32 fields or an interleaved float32 file.\n"
+           "Interleaved records contain XYZ VX VY VZ, or XYZ with --pos-only.\n";
 }
 
 class MappedFile {
@@ -118,13 +119,13 @@ std::array<double, 6> parse_domain(const std::string &arg) {
 
 struct Command {
     hpz::Options options;
-    fs::path input, output;
+    fs::path input, output, original;
+    std::optional<double> velocity_bound;
     bool compress = false, decompress = false, encoding_options = false;
 };
 
 Command parse(int argc, char **argv) {
     Command command;
-    command.options.positions_only = true;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         auto value = [&] {
@@ -143,9 +144,12 @@ Command parse(int argc, char **argv) {
             command.output = value();
         else if (arg == "--device")
             command.options.device = integer(value(), INT32_MAX);
-        else if (arg == "--pos-only")
+        else if (arg == "-v")
+            command.original = value();
+        else if (arg == "--pos-only") {
             command.encoding_options = true;
-        else if (arg == "-m") {
+            command.options.positions_only = true;
+        } else if (arg == "-m") {
             command.encoding_options = true;
             const std::string mode = value();
             if (mode == "abs")
@@ -159,6 +163,9 @@ Command parse(int argc, char **argv) {
         } else if (arg == "-e") {
             command.encoding_options = true;
             command.options.eps_pos = number(value());
+        } else if (arg == "-E") {
+            command.encoding_options = true;
+            command.velocity_bound = number(value());
         } else if (arg == "--chunk") {
             command.encoding_options = true;
             command.options.chunk = integer(value(), UINT32_MAX);
@@ -173,42 +180,71 @@ Command parse(int argc, char **argv) {
         throw std::invalid_argument("Select -x or -d and provide both -i and -o");
     if (command.decompress && command.encoding_options)
         throw std::invalid_argument("Compression options require -x");
+    if (command.compress && !command.original.empty())
+        throw std::invalid_argument("Verification requires -d");
+    if (command.velocity_bound && command.options.positions_only)
+        throw std::invalid_argument("-E requires velocity fields");
+    command.options.eps_vel = command.velocity_bound.value_or(command.options.eps_pos);
     return command;
 }
 
-void compress_positions(const Command &command) {
-    auto encode = [&](const hpz::Fields &fields) {
-        const auto file = hpz::compress(fields, command.options);
-        write_file(command.output, file.data(), file.size());
-        const double raw_bytes = double(fields.n) * (3 * sizeof(float));
-        std::cout << fields.n << " particles, " << file.size() << " bytes, "
-                  << std::fixed << std::setprecision(2) << raw_bytes / file.size() << "x compression\n";
-    };
+class ParticleInput {
+public:
+    ParticleInput(const fs::path &path, bool positions_only) {
+        const int channels = positions_only ? 3 : 6;
+        if (fs::is_directory(path)) {
+            for (int axis = 0; axis < channels; ++axis) {
+                mapped_[axis].emplace(path / field_names[axis]);
+                if (mapped_[axis]->size() % sizeof(float) || mapped_[axis]->size() != mapped_[0]->size())
+                    throw std::runtime_error("Particle fields must have equal sizes in float32 values");
+                fields_[axis] = mapped_[axis]->floats();
+            }
+            n_ = mapped_[0]->size() / sizeof(float);
+            return;
+        }
 
-    if (fs::is_directory(command.input)) {
-        const MappedFile x(command.input / field_names[0]);
-        const MappedFile y(command.input / field_names[1]);
-        const MappedFile z(command.input / field_names[2]);
-        if (x.size() != y.size() || x.size() != z.size() || x.size() % sizeof(float))
-            throw std::runtime_error("Position fields must have equal sizes in float32 values");
-        encode({x.floats(), y.floats(), z.floats(), nullptr, nullptr, nullptr, x.size() / sizeof(float)});
-        return;
+        const MappedFile source(path);
+        if (source.size() % (channels * sizeof(float)))
+            throw std::runtime_error("Interleaved input must contain whole float32 particle records");
+        n_ = source.size() / (channels * sizeof(float));
+        for (int axis = 0; axis < channels; ++axis) {
+            columns_[axis].resize(n_);
+            for (size_t i = 0; i < n_; ++i)
+                columns_[axis][i] = source.floats()[i * channels + axis];
+            fields_[axis] = columns_[axis].data();
+        }
     }
 
-    const MappedFile source(command.input);
-    if (source.size() % (3 * sizeof(float)))
-        throw std::runtime_error("Interleaved input must contain whole float32 XYZ triples");
-    const size_t n = source.size() / (3 * sizeof(float));
-    std::vector<float> xyz[3];
-    for (int axis = 0; axis < 3; ++axis) {
-        xyz[axis].resize(n);
-        for (size_t i = 0; i < n; ++i)
-            xyz[axis][i] = source.floats()[3 * i + axis];
+    hpz::Fields view() const {
+        return {fields_[0], fields_[1], fields_[2], fields_[3], fields_[4], fields_[5], n_};
     }
-    encode({xyz[0].data(), xyz[1].data(), xyz[2].data(), nullptr, nullptr, nullptr, n});
+
+private:
+    std::optional<MappedFile> mapped_[6];
+    std::vector<float> columns_[6];
+    const float *fields_[6]{};
+    size_t n_ = 0;
+};
+
+void compress_particles(const Command &command) {
+    auto options = command.options;
+    if (!options.positions_only && !command.velocity_bound && fs::is_directory(command.input)) {
+        options.positions_only = !fs::exists(command.input / field_names[3]) &&
+                                 !fs::exists(command.input / field_names[4]) &&
+                                 !fs::exists(command.input / field_names[5]);
+    }
+
+    const ParticleInput source(command.input, options.positions_only);
+    const hpz::Fields fields = source.view();
+    const auto file = hpz::compress(fields, options);
+    write_file(command.output, file.data(), file.size());
+    const int channels = options.positions_only ? 3 : 6;
+    const double raw_bytes = double(fields.n) * (channels * sizeof(float));
+    std::cout << fields.n << " particles, " << file.size() << " bytes, "
+              << std::fixed << std::setprecision(2) << raw_bytes / file.size() << "x compression\n";
 }
 
-void decompress_positions(const Command &command) {
+void decompress_particles(const Command &command) {
     const MappedFile file(command.input);
     const auto info = hpz::inspect(file.bytes(), file.size());
     if (info.particles > SIZE_MAX / sizeof(float))
@@ -219,15 +255,26 @@ void decompress_positions(const Command &command) {
             throw std::runtime_error(cudaGetErrorString(error));
     }
 
-    std::vector<float> xyz[3];
-    for (auto &axis : xyz)
-        axis.resize(info.particles);
-    float *out[6] = {xyz[0].data(), xyz[1].data(), xyz[2].data()};
-    hpz::decompress(file.bytes(), file.size(), out, false);
+    const int channels = info.positions_only ? 3 : 6;
+    std::vector<float> columns[6];
+    float *out[6]{};
+    for (int axis = 0; axis < channels; ++axis) {
+        columns[axis].resize(info.particles);
+        out[axis] = columns[axis].data();
+    }
+    if (command.original.empty()) {
+        hpz::decompress(file.bytes(), file.size(), out, false);
+    } else {
+        const ParticleInput original(command.original, info.positions_only);
+        hpz::decompress_verified(file.bytes(), file.size(), original.view(), out);
+    }
     fs::create_directories(command.output);
-    for (int axis = 0; axis < 3; ++axis)
-        write_file(command.output / field_names[axis], xyz[axis].data(), xyz[axis].size() * sizeof(float));
-    std::cout << info.particles << " particles decoded\n";
+    for (int axis = 0; axis < channels; ++axis)
+        write_file(command.output / field_names[axis], out[axis], columns[axis].size() * sizeof(float));
+    std::cout << info.particles << " particles decoded";
+    if (!command.original.empty())
+        std::cout << " and verified";
+    std::cout << '\n';
 }
 
 } // namespace
@@ -240,9 +287,9 @@ int main(int argc, char **argv) {
     try {
         const Command command = parse(argc, argv);
         if (command.compress)
-            compress_positions(command);
+            compress_particles(command);
         else
-            decompress_positions(command);
+            decompress_particles(command);
     } catch (const std::exception &error) {
         std::cerr << "hpz: " << error.what() << '\n';
         return 1;

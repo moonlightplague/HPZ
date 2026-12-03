@@ -1,0 +1,108 @@
+#pragma once
+
+#include "cuda_util.cuh"
+#include "golomb.cuh"
+
+#include <cub/device/device_scan.cuh>
+#include <thrust/iterator/transform_iterator.h>
+
+#include <algorithm>
+
+namespace hpz::detail {
+
+struct WordCount {
+    __host__ __device__ uint64_t operator()(uint32_t count) const { return count; }
+};
+
+template<class T, class Source>
+Stream encode_stream(Source source) {
+    if (!source.count)
+        return {};
+    const uint32_t blocks = superblocks(source.count);
+    Stream stream;
+    stream.codes.resize(size_t(blocks) * codes_per_superblock);
+    stream.sizes.resize(blocks);
+    DeviceBuffer<uint8_t> codes(stream.codes.size());
+    DeviceBuffer<uint32_t> sizes(blocks + 1);
+    DeviceBuffer<uint64_t> offsets(blocks + 1);
+
+    plan_stream<T><<<blocks, superblock>>>(source, codes.get(), sizes.get());
+    cuda_check(cudaGetLastError());
+    cuda_check(cudaMemset(sizes.get() + blocks, 0, sizeof(uint32_t)));
+    auto word_counts = thrust::make_transform_iterator(sizes.get(), WordCount{});
+    with_cub_storage([&](void *temp, size_t &bytes) {
+        return cub::DeviceScan::ExclusiveSum(temp, bytes, word_counts, offsets.get(), blocks + 1);
+    });
+
+    uint64_t words;
+    cuda_check(cudaMemcpy(&words, offsets.get() + blocks, sizeof(words), cudaMemcpyDeviceToHost));
+    stream.words.resize(words);
+    DeviceBuffer<uint32_t> payload(words);
+    write_stream<T><<<blocks, superblock>>>(source, codes.get(), offsets.get(), payload.get());
+    cuda_check(cudaGetLastError());
+    payload.download(stream.words.data(), words);
+    codes.download(stream.codes.data(), stream.codes.size());
+    std::vector<uint32_t> word_sizes(blocks);
+    sizes.download(word_sizes.data(), blocks);
+    std::copy(word_sizes.begin(), word_sizes.end(), stream.sizes.begin());
+    return stream;
+}
+
+template<class T>
+std::vector<uint64_t> offsets(const std::vector<T> &sizes) {
+    std::vector<uint64_t> result(sizes.size() + 1);
+    for (size_t i = 0; i < sizes.size(); ++i)
+        result[i + 1] = result[i] + sizes[i];
+    return result;
+}
+
+class UploadedStream {
+public:
+    explicit UploadedStream(const Stream &stream)
+        : codes_(stream.codes.size()), offsets_(stream.sizes.size() + 1), words_(stream.words.size()) {
+        const auto word_offsets = offsets(stream.sizes);
+        codes_.upload(stream.codes.data(), stream.codes.size());
+        offsets_.upload(word_offsets.data(), word_offsets.size());
+        words_.upload(stream.words.data(), stream.words.size());
+    }
+
+    StreamView view() const { return {codes_.get(), offsets_.get(), words_.get()}; }
+
+private:
+    DeviceBuffer<uint8_t> codes_;
+    DeviceBuffer<uint64_t> offsets_;
+    DeviceBuffer<uint32_t> words_;
+};
+
+template<class T>
+__global__ void __launch_bounds__(superblock)
+decode_array_kernel(StreamView stream, uint32_t count, T *output, uint32_t *error) {
+    __shared__ GolombShared shared;
+    const uint32_t i = blockIdx.x * superblock + threadIdx.x;
+    T value;
+    if (!decode_block(stream, shared, value)) {
+        if (threadIdx.x == 0)
+            atomicExch(error, 1u);
+        return;
+    }
+    if (i < count)
+        output[i] = value;
+}
+
+inline void check_decode_error(const DeviceBuffer<uint32_t> &error, const char *message) {
+    uint32_t invalid;
+    error.download(&invalid, 1);
+    if (invalid)
+        throw std::runtime_error(message);
+}
+
+template<class T>
+void decode_array(const Stream &stream, uint32_t count, T *output, uint32_t *error) {
+    if (count == 0)
+        return;
+    const UploadedStream uploaded(stream);
+    decode_array_kernel<<<superblocks(count), superblock>>>(uploaded.view(), count, output, error);
+    cuda_check(cudaGetLastError());
+}
+
+} // namespace hpz::detail

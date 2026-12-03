@@ -1,6 +1,7 @@
 #include "../src/cuda_util.cuh"
 #include "../src/golomb.cuh"
-#include "../src/morton.cuh"
+#include "../src/hilbert.cuh"
+#include "../src/velocity_quantization.cuh"
 #include "hpz/hpz.hpp"
 
 #include <zlib.h>
@@ -185,16 +186,128 @@ void multiple_chunks() {
     check(std::signbit(a) && b == y.back() && c == z.back(), "Exact constant axes");
 }
 
+void six_field_roundtrip(float scale, double position_bound, bool lorenzo, bool on_device = false) {
+    constexpr uint32_t n = 2057;
+    std::array<std::vector<float>, 6> data, result;
+    float *out[6];
+    for (int axis = 0; axis < 6; ++axis) {
+        data[axis].resize(n);
+        result[axis].resize(n);
+        out[axis] = result[axis].data();
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t row = (i * 547) % n;
+        const uint32_t cell = row < 1250 ? 0 : (row - 1250) / 100 + 1;
+        for (int axis = 0; axis < 3; ++axis)
+            data[axis][i] = (2.0f - 0.5f * axis) * cell;
+        data[3][i] = (int(row % 13) - 6) * scale;
+        data[4][i] = (int(row / 13 % 13) - 6) * scale;
+        data[5][i] = (int(row / 169) - 6) * scale;
+    }
+    const hpz::Fields input{data[0].data(), data[1].data(), data[2].data(),
+                            data[3].data(), data[4].data(), data[5].data(), n};
+    hpz::Fields encoder_input = input;
+    DeviceBuffer<float> device(on_device ? size_t(n) * 6 : 0);
+    if (on_device) {
+        float *fields[6];
+        for (int axis = 0; axis < 6; ++axis) {
+            fields[axis] = device.get() + size_t(axis) * n;
+            cuda_check(cudaMemcpy(fields[axis], data[axis].data(), n * sizeof(float), cudaMemcpyHostToDevice));
+        }
+        encoder_input = {fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], n, true};
+    }
+    hpz::Options options;
+    options.eb_mode = hpz::EbMode::Abs;
+    options.eps_pos = position_bound;
+    options.eps_vel = 0.25;
+    const auto file = hpz::compress(encoder_input, options);
+    const auto info = hpz::inspect(file.data(), file.size());
+    check(info.particles == n && !info.positions_only, "Six-field file flags");
+    constexpr size_t scheme = 64 + 24 + 12;
+    check(file[scheme] == (lorenzo ? 2 : 1), "Velocity scheme selection");
+    check(hpz::decompress_chunk(file.data(), file.size(), 0, out) == n, "Six-field random access");
+    if (on_device) {
+        float *fields[6];
+        for (int axis = 0; axis < 6; ++axis)
+            fields[axis] = device.get() + size_t(axis) * n;
+        hpz::decompress(file.data(), file.size(), fields, true);
+        std::vector<float> axis_data(n);
+        for (int axis = 0; axis < 6; ++axis) {
+            cuda_check(cudaMemcpy(axis_data.data(), fields[axis], n * sizeof(float), cudaMemcpyDeviceToHost));
+            check(axis_data == result[axis], "Device output matches host output");
+        }
+    }
+    hpz::decompress_verified(file.data(), file.size(), input, out);
+
+    std::vector<bool> seen(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t row = 0;
+        uint32_t place = 1;
+        for (int axis = 3; axis < 6; ++axis) {
+            const long digit = std::lround(result[axis][i] / scale) + 6;
+            check(digit >= 0 && digit < 13, "Decoded velocity digit");
+            const double diff = std::abs(double(result[axis][i]) - (digit - 6) * double(scale));
+            check(diff <= options.eps_vel, "Strict velocity bound");
+            row += digit * place;
+            place *= 13;
+        }
+        check(row < n && !seen[row], "Six-field row bijection");
+        seen[row] = true;
+
+        const uint32_t cell = row < 1250 ? 0 : (row - 1250) / 100 + 1;
+        for (int axis = 0; axis < 3; ++axis) {
+            const double position = (2.0 - 0.5 * axis) * cell;
+            check(std::abs(double(result[axis][i]) - position) <= position_bound, "Strict position bound");
+        }
+    }
+    data[3][0] += 1000;
+    rejects([&] { hpz::decompress_verified(file.data(), file.size(), input, out); });
+}
+
+void lossless_exceptions() {
+    const float largest = std::numeric_limits<float>::max();
+    const float tiny = std::numeric_limits<float>::denorm_min();
+    constexpr uint32_t n = 4;
+    float x[] = {0, tiny, largest, -largest};
+    float y[] = {-0.0f, -0.0f, -0.0f, -0.0f};
+    float z[] = {1, 1, 1, 1};
+    float vx[] = {tiny, -1, largest, -tiny};
+    float vy[] = {-largest, -largest, -largest, -largest};
+    float vz[] = {0, 0, 0, 0};
+    const hpz::Fields input{x, y, z, vx, vy, vz, n};
+
+    hpz::Options options;
+    options.eb_mode = hpz::EbMode::RelMin;
+    auto file = hpz::compress(input, options);
+    constexpr size_t exception_count = 64 + 24 + 120;
+    check(file[exception_count] == 7, "Exception count");
+    float output[6][n]{};
+    float *out[] = {output[0], output[1], output[2], output[3], output[4], output[5]};
+    hpz::decompress_verified(file.data(), file.size(), input, out);
+    const float *expected[] = {x, y, z, vx, vy, vz};
+    for (int axis = 0; axis < 6; ++axis)
+        check(std::memcmp(output[axis], expected[axis], n * sizeof(float)) == 0, "Lossless exception data");
+
+    options.positions_only = true;
+    options.eb_mode = hpz::EbMode::Abs;
+    options.eps_pos = 0;
+    file = hpz::compress(input, options);
+    check(file[exception_count] == 3, "Positions-only exceptions");
+    hpz::decompress_verified(file.data(), file.size(), input, out);
+    for (int axis = 0; axis < 3; ++axis)
+        check(std::memcmp(output[axis], expected[axis], n * sizeof(float)) == 0, "Position exception data");
+}
+
 void edge_cases() {
     auto options = position_options();
     const auto empty = hpz::compress({}, options);
     check(hpz::inspect(empty.data(), empty.size()).particles == 0, "Empty HPZ file");
     hpz::decompress(empty.data(), empty.size(), nullptr, false);
 
-    float x[2] = {0, 1};
+    float x[2] = {0, std::nextafter(1.0f, 0.0f)};
     hpz::Fields fields{x, x, x, nullptr, nullptr, nullptr, 2};
     options.eb_mode = hpz::EbMode::Abs;
-    options.eps_pos = 0x1p-22;
+    options.eps_pos = 3 * 0x1p-23;
     rejects([&] { hpz::compress(fields, options); });
 
     options.eps_pos = 0.25;
@@ -212,6 +325,8 @@ void edge_cases() {
         const uint64_t key = morton(a, b, c);
         check(compact_bits(key) == a && compact_bits(key >> 1) == b && compact_bits(key >> 2) == c,
               "Morton round trip");
+        const auto point = inverse_hilbert(hilbert({{a, b, c}}, bits), bits);
+        check(point.axes[0] == a && point.axes[1] == b && point.axes[2] == c, "Hilbert round trip");
     }
 }
 
@@ -230,6 +345,10 @@ int main() {
         positions_roundtrip(hpz::EbMode::Rel, 0.0001, true);
         positions_roundtrip(hpz::EbMode::RelMin, 0.0001, false);
         multiple_chunks();
+        six_field_roundtrip(1.0f, 0.25, false);
+        six_field_roundtrip(256.0f, 0.25, false, true);
+        six_field_roundtrip(256.0f, 0.001, true);
+        lossless_exceptions();
         edge_cases();
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

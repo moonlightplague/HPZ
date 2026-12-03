@@ -24,17 +24,36 @@ struct PositionParams {
     uint8_t bits{};
 };
 
+struct VelocityParams {
+    float step[3]{}, inv[3]{}, bound[3]{};
+    int32_t offset[3]{};
+    uint8_t bits{}, key_bits{}, shift{};
+};
+
+enum class Scheme : uint8_t { Position, Multiset, Lorenzo };
+
 struct Stream {
     std::vector<uint8_t> codes;
     std::vector<uint16_t> sizes;
     std::vector<uint32_t> words;
 };
 
-struct PositionChunk {
-    uint32_t n{}, runs{};
-    PositionParams params;
+struct Exception {
+    uint32_t row;
+    uint8_t field;
+    float value;
+};
+
+struct Chunk {
+    uint32_t n{}, runs{}, segments{};
+    Scheme scheme = Scheme::Position;
+    PositionParams position;
+    VelocityParams velocity;
     Stream cells, counts;
+    std::array<Stream, 3> residuals;
+    Stream gaps;
     std::vector<uint32_t> totals;
+    std::vector<Exception> exceptions;
 };
 
 struct ChunkEntry {
@@ -44,12 +63,13 @@ struct ChunkEntry {
 
 struct Directory {
     uint64_t particles;
+    bool positions_only;
     std::vector<ChunkEntry> chunks;
 };
 
 std::vector<uint8_t> begin_file(const Options &options, uint64_t n, uint32_t chunks);
-void append_chunk(std::vector<uint8_t> &file, uint32_t index, const PositionChunk &chunk);
+void append_chunk(std::vector<uint8_t> &file, uint32_t index, const Chunk &chunk);
 Directory read_directory(const uint8_t *buf, size_t len);
-PositionChunk read_chunk(const uint8_t *buf, const ChunkEntry &entry);
+Chunk read_chunk(const uint8_t *buf, const ChunkEntry &entry, bool positions_only);
 
 } // namespace hpz::detail
