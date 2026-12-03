@@ -32,3 +32,5 @@
   generate periodic friends-of-friends halo mass catalogs for science checks.
 - Record the HM1 power spectra and paired halo mass functions, including the
   increase in small reconstructed groups at relative `1e-3`.
+- Record the seven supported HM1 compression bounds across both modes and
+  document the signed 16-bit velocity limit at `rel-min 1e-5`.

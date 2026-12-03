@@ -143,8 +143,70 @@ python3 benchmarks/science.py data/EXASKY-HACC-data-medium-size decoded \
 
 To add the halo mass-function ratio, supply catalogs produced by the same halo
 finder with `--original-halos` and `--decoded-halos`. Each catalog must contain
-one mass per row in the same units. An identity case verified the ratio
-calculation. A paired halo comparison is pending. The native HyperMillennium
-HM1 snapshot and its original FoF catalog are available locally. The exact
-OuterRim and NewWorlds cuts remain unavailable. The RTX 5090 measurements
-used shared GPUs.
+one mass per row in the same units. The exact OuterRim and NewWorlds cuts
+remain unavailable. The RTX 5090 measurements used shared GPUs.
+
+## HyperMillennium HM1
+
+HM1 snapshot 7 at redshift 6.550993 has 531,441,000 particles in a periodic
+121.5 Mpc/h cube. Export all 32 nonempty native partitions in rank order and
+omit IDs. The export scales native integer positions to float32 Mpc/h and
+writes float32 velocities in their original units. The box length
+`2131203619` in integer units comes from the snapshot's FoF log. Converting
+the positions added at most `3.82e-6` Mpc/h of rounding error. HPZ error
+checks compare against the exported float32 fields.
+
+```sh
+python3 benchmarks/hypermillennium.py data/new_data/snapshot_7/cfg_7.0 HM1 \
+  --box-int 2131203619
+python3 benchmarks/hacc.py build/hpz HM1 --repeats 1 --output hm1.json \
+  --case abs-025 --case abs-0025 --case rel-1e-2 --case rel-1e-3 \
+  --case rel-1e-4 --case rel-min-1e-3 --case rel-min-1e-4
+```
+
+The [HIGH report](results/hm1-high.json) and [FAST report](results/hm1-fast.json)
+record both entropy modes at seven supported bounds. All 28 configurations
+passed strict verification. HIGH token reached **10.98×** at relative
+`1e-3`, up from **10.39×** with Golomb. Both modes rejected `rel-min 1e-5`
+with either entropy coder. The minimum `vy` would require a grid index of
+approximately −34,296 at that bound. The timing samples used
+shared RTX 5090 GPUs.
+
+For the science checks, decode HIGH token streams at per-field relative
+`1e-3` and `1e-4`. Use periodic CIC on a 256³ mesh and apply the same periodic
+friends-of-friends search to the exported original and both reconstructions.
+The native FoF log specifies a 20-particle minimum and an integer linking
+length of 526,223, equivalent to approximately 0.03 Mpc/h. Halo masses use
+the native particle mass of `291417000` solar masses/h.
+
+An independent hfof run at commit
+`f01964b272843dbceb7b19b52e35c91f667c5863` reproduced all 80,777 original
+halo masses from the exported data and all 4,151,621 masses at `1e-3`. The
+supplied native FoF catalog records
+84,466 groups and a markedly different massive tail. The mass-function ratios
+below use the paired catalogs computed from the benchmark input and the HPZ
+reconstructions. [hfof source](https://github.com/pec27/hfof)
+
+| Relative bound | Max power change | Max at `k < 1 h/Mpc` | Decoded halo groups |
+| --- | ---: | ---: | ---: |
+| [1e-3](results/hm1-science-1e-3.json) | 17.860% | 0.365% | 4,151,621 |
+| [1e-4](results/hm1-science-1e-4.json) | 0.293% | 0.00394% | 87,714 |
+
+Relative to the original 80,777 groups, the `1e-3` reconstruction produced
+51.4 times as many groups. About 85% of the reconstructed groups have
+20–34 particles. The `1e-4` reconstruction increased the group count by
+8.59%. The reports retain each power shell and each logarithmic halo mass
+bin.
+
+```sh
+c++ -O3 -std=c++17 -fopenmp benchmarks/halo_catalog.cpp -o halo_catalog
+build/hpz -x -i HM1 -o hm1.hpz -m rel -e 1e-4 --entropy token
+build/hpz -d -i hm1.hpz -o hm1-decoded -v HM1
+for snapshot in HM1 hm1-decoded; do
+  OMP_NUM_THREADS=12 ./halo_catalog "$snapshot" "$snapshot-masses.txt" \
+    121.5 0.029999993398096798 291417000 20
+done
+python3 benchmarks/science.py HM1 hm1-decoded --box 121.5,121.5,121.5 \
+  --mesh 256,256,256 --original-halos HM1-masses.txt --decoded-halos hm1-decoded-masses.txt \
+  --output hm1-science-1e-4.json
+```
