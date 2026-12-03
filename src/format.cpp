@@ -19,6 +19,10 @@ constexpr uint8_t magic[] = {'H', 'P', 'Z', 1};
 constexpr uint16_t positions_flag = 1;
 constexpr uint16_t domain_flag = 2;
 constexpr uint8_t sliced_velocity_flag = 1;
+constexpr uint8_t token_stream_flag = 2;
+constexpr uint8_t token_cell = 1u << 0;
+constexpr uint8_t token_count = 1u << 1;
+constexpr uint8_t token_gap = 1u << 5;
 
 static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
               "HPZ requires IEEE-754 float32");
@@ -94,10 +98,12 @@ void write_stream_header(std::vector<uint8_t> &file, const Stream &stream, uint8
 struct StreamHeader {
     uint32_t blocks, codes;
     uint64_t words;
+    bool token;
 };
 
 StreamHeader read_stream_header(Reader &reader, uint8_t id, uint8_t width, uint32_t count,
-                                uint32_t min_compact_blocks = 0, uint32_t max_compact_blocks = 0) {
+                                uint32_t min_compact_blocks = 0, uint32_t max_compact_blocks = 0,
+                                uint32_t tables = 0) {
     const bool compact = min_compact_blocks != 0;
     const uint32_t minimum = compact ? min_compact_blocks : superblocks(count);
     const uint32_t maximum = max_compact_blocks ? max_compact_blocks : minimum;
@@ -107,13 +113,20 @@ StreamHeader read_stream_header(Reader &reader, uint8_t id, uint8_t width, uint3
     if (blocks < minimum || blocks > maximum)
         invalid("stream superblock count");
     const uint64_t words = reader.get<uint64_t>();
-    if (words > uint64_t(blocks) * superblock * width / 4)
+    const uint32_t word_limit = superblock * (8 * width + (tables ? token_code_bits : 0)) / 32;
+    if (words > uint64_t(blocks) * word_limit)
         invalid("payload word count");
+    if (tables) {
+        const uint32_t bytes = tables * token_symbols;
+        if (compact && reader.get<uint32_t>() != bytes)
+            invalid("token table size");
+        return {blocks, bytes, words, true};
+    }
     const uint32_t max_codes = blocks * codes_per_superblock;
     const uint32_t codes = compact ? reader.get<uint32_t>() : max_codes;
     if (codes > max_codes || (compact && codes < (count + warp_size - 1) / warp_size))
         invalid("stream code count");
-    return {blocks, codes, words};
+    return {blocks, codes, words, false};
 }
 
 template<class T>
@@ -152,6 +165,9 @@ void write_stream(std::vector<uint8_t> &file, const Stream &stream) {
 
 Stream read_stream(Reader &reader, StreamHeader header, uint32_t max_words) {
     Stream stream;
+    stream.token = header.token;
+    if (header.token)
+        max_words += superblock * token_code_bits / 32;
     stream.codes = read_words<uint8_t>(reader, header.codes);
     stream.sizes = read_words<uint16_t>(reader, header.blocks);
     uint64_t total = 0;
@@ -202,7 +218,9 @@ void append_chunk(std::vector<uint8_t> &file, uint32_t index, const Chunk &chunk
     put(file, velocity.shift);
     put(file, velocity.bits);
     put<uint8_t>(file, chunk.tile ? 1 : 0);
-    put<uint8_t>(file, chunk.sliced_velocities ? sliced_velocity_flag : 0);
+    const uint8_t tokens = (chunk.cells.token ? token_cell : 0) | (chunk.counts.token ? token_count : 0) |
+                           (chunk.gaps.token ? token_gap : 0);
+    put<uint8_t>(file, (chunk.sliced_velocities ? sliced_velocity_flag : 0) | (tokens ? token_stream_flag : 0));
     put(file, chunk.tile);
 
     for (float lo : position.lo)
@@ -223,6 +241,8 @@ void append_chunk(std::vector<uint8_t> &file, uint32_t index, const Chunk &chunk
         put<uint32_t>(file, 0); // Cell bases.
     put(file, static_cast<uint32_t>(chunk.exceptions.size()));
     put<uint8_t>(file, multiset ? 6 : (has_velocity ? 5 : 2));
+    if (tokens)
+        put(file, tokens);
     file.resize(start + chunk_header_size);
 
     write_stream_header(file, chunk.cells, 0, 8, chunk.runs, chunk.tile != 0);
@@ -339,7 +359,8 @@ Chunk read_chunk(const uint8_t *buf, const ChunkEntry &entry, bool positions_onl
          multiset != (velocity.shift == 0)))
         invalid("velocity key layout");
     const uint8_t chunk_flags = reader.get<uint8_t>();
-    if ((chunk_flags & ~sliced_velocity_flag) || (chunk_flags && !multiset))
+    if ((chunk_flags & ~(sliced_velocity_flag | token_stream_flag)) ||
+        ((chunk_flags & sliced_velocity_flag) && !multiset))
         invalid("chunk layout flags");
     chunk.sliced_velocities = chunk_flags & sliced_velocity_flag;
     chunk.tile = reader.get<uint32_t>();
@@ -379,13 +400,21 @@ Chunk read_chunk(const uint8_t *buf, const ChunkEntry &entry, bool positions_onl
     const uint32_t exceptions = reader.get<uint32_t>();
     if (exceptions > fields * chunk.n || reader.get<uint8_t>() != (multiset ? 6 : (lorenzo ? 5 : 2)))
         invalid("exception or stream count");
-    reader.take(chunk_header_size - 125);
+    const bool has_tokens = chunk_flags & token_stream_flag;
+    const uint8_t tokens = has_tokens ? reader.get<uint8_t>() : 0;
+    const uint8_t allowed_tokens = (fast ? 0 : token_cell | token_count) |
+                                   (chunk.sliced_velocities ? token_gap : 0);
+    if ((has_tokens && !tokens) || (tokens & ~allowed_tokens) ||
+        ((tokens & token_gap) && chunk.n == chunk.segments))
+        invalid("token stream mask");
+    reader.take(chunk_header_size - 125 - has_tokens);
 
     const uint32_t tiles = fast ? (chunk.n + chunk.tile - 1) / chunk.tile : 0;
     const uint32_t minimum = fast ? std::max(tiles, superblocks(chunk.runs)) : 0;
     const uint32_t maximum = fast ? std::min(chunk.runs, superblocks(chunk.n)) : 0;
-    const auto cell_stream = read_stream_header(reader, 0, 8, chunk.runs, minimum, maximum);
-    const auto count_stream = read_stream_header(reader, 1, 4, chunk.runs, fast ? cell_stream.blocks : 0);
+    const auto cell_stream = read_stream_header(reader, 0, 8, chunk.runs, minimum, maximum, tokens & token_cell ? 1 : 0);
+    const auto count_stream = read_stream_header(reader, 1, 4, chunk.runs, fast ? cell_stream.blocks : 0,
+                                                 0, tokens & token_count ? 1 : 0);
     const uint32_t velocity_blocks = chunk.sliced_velocities ? superblocks(chunk.n) : 0;
     const uint32_t residual_count = multiset ? chunk.segments : chunk.n;
     StreamHeader residuals[3]{};
@@ -395,7 +424,8 @@ Chunk read_chunk(const uint8_t *buf, const ChunkEntry &entry, bool positions_onl
     }
     const uint8_t gap_width = velocity.key_bits <= 32 ? 4 : 8;
     const auto gaps = multiset ?
-        read_stream_header(reader, 5, gap_width, chunk.n - chunk.segments, velocity_blocks) : StreamHeader{};
+        read_stream_header(reader, 5, gap_width, chunk.n - chunk.segments, velocity_blocks,
+                           0, tokens & token_gap ? gap_token_contexts : 0) : StreamHeader{};
 
     const uint32_t blocks = cell_stream.blocks;
     chunk.cells = read_stream(reader, cell_stream, 2 * superblock);

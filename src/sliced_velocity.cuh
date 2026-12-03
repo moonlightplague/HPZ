@@ -1,6 +1,7 @@
 #pragma once
 
 #include "velocity.cuh"
+#include "token_entropy.cuh"
 
 namespace hpz::detail {
 
@@ -291,6 +292,67 @@ __global__ void count_velocity_slices(RunStarts starts, uint32_t n, SliceCounts 
     }
 }
 
+template<class Gap>
+struct GapValues {
+    const Gap *values;
+
+    __device__ Gap operator()(uint32_t i) const { return values[i]; }
+};
+
+template<class Starts, class Key, class Gap>
+__global__ void prepare_gap_tokens(Starts starts, const Key *keys, uint32_t n,
+                                   Gap *gaps, uint8_t *contexts, uint16_t *sizes) {
+    __shared__ SegmentScan::TempStorage scratch;
+    __shared__ uint16_t heads[superblock + 1];
+    const uint32_t slice = blockIdx.x;
+    const uint32_t base = slice * superblock;
+    const uint32_t valid = min(uint32_t(superblock), n - base);
+    const uint32_t begin = threadIdx.x * slice_items;
+    int first[slice_items], rank[slice_items], segments;
+#pragma unroll
+    for (int j = 0; j < slice_items; ++j) {
+        const uint32_t i = begin + j;
+        first[j] = i < valid && (i == 0 || starts(base + i));
+    }
+    SegmentScan(scratch).InclusiveSum(first, rank, segments);
+    if (threadIdx.x == 0) {
+        heads[segments] = valid;
+        sizes[slice] = valid - segments;
+    }
+#pragma unroll
+    for (int j = 0; j < slice_items; ++j) {
+        if (first[j])
+            heads[rank[j] - 1] = begin + j;
+    }
+    __syncthreads();
+#pragma unroll
+    for (int j = 0; j < slice_items; ++j) {
+        const uint32_t i = begin + j;
+        if (i < valid && !first[j]) {
+            const uint32_t offset = base + i - rank[j];
+            const uint32_t length = heads[rank[j]] - heads[rank[j] - 1];
+            contexts[offset] = min(bit_length(length), gap_token_contexts + 1) - 2;
+            if (keys)
+                gaps[offset] = keys[base + i] - keys[base + i - 1];
+        }
+    }
+}
+
+template<class Key, class Gap>
+void try_token_gaps(Chunk &chunk, const Key *keys) {
+    if (chunk.n == chunk.segments)
+        return;
+    const uint32_t blocks = superblocks(chunk.n);
+    DeviceBuffer<Gap> values(chunk.n);
+    DeviceBuffer<uint8_t> contexts(chunk.n);
+    DeviceBuffer<uint16_t> sizes(blocks);
+    prepare_gap_tokens<<<blocks, slice_threads, 0, cuda_stream()>>>(
+        KeyStarts<Key>{keys, chunk.velocity.key_bits}, keys, chunk.n, values.get(), contexts.get(), sizes.get());
+    cuda_check(cudaGetLastError());
+    try_token_stream<gap_token_contexts>(
+        chunk.gaps, TokenInput<GapValues<Gap>>{{values.get()}, chunk.n, sizes.get(), contexts.get()});
+}
+
 struct VelocityStreamViews {
     StreamView residual[3];
     StreamView gaps;
@@ -306,7 +368,7 @@ template<class Gap>
 __global__ void __launch_bounds__(slice_threads, 3)
 decode_velocity_slices(VelocityStreamViews streams, RunStarts starts, uint32_t n,
                        VelocityParams params, const SliceCounts *offsets, Axes<float> output,
-                       uint32_t *error) {
+                       uint32_t *error, const Gap *token_gaps) {
     using ResidualScan = cub::BlockScan<QuantizedVelocity, slice_threads>;
     using WideScan = cub::BlockScan<unsigned long long, slice_threads>;
     __shared__ GolombDecode<slice_threads> golomb;
@@ -381,7 +443,11 @@ decode_velocity_slices(VelocityStreamViews streams, RunStarts starts, uint32_t n
 
     const uint64_t mask = (1ull << params.key_bits) - 1;
     Gap gap[slice_items];
-    if (!decode_items(streams.gaps, offsets[sb].gap_codes, gap_count, golomb, gap)) {
+    if (token_gaps) {
+#pragma unroll
+        for (int j = 0; j < slice_items; ++j)
+            gap[j] = begin + j < gap_count ? token_gaps[base + begin + j] : 0;
+    } else if (!decode_items(streams.gaps, offsets[sb].gap_codes, gap_count, golomb, gap)) {
         if (threadIdx.x == 0)
             atomicExch(error, 1u);
         return;
@@ -462,7 +528,7 @@ void decode_sliced_multiset(const Chunk &chunk, RunStarts starts, Axes<float> ou
         starts, chunk.n, counts.get());
     cuda_check(cudaGetLastError());
     const SliceCounts total = scan_slices(counts.get(), offsets, blocks, AddSliceCounts{});
-    if (total.segments != chunk.segments || total.gap_codes != chunk.gaps.codes.size())
+    if (total.segments != chunk.segments || (!chunk.gaps.token && total.gap_codes != chunk.gaps.codes.size()))
         throw std::runtime_error("Invalid HPZ file: velocity segment or gap code count");
     for (const Stream &stream : chunk.residuals) {
         if (total.first_codes != stream.codes.size())
@@ -470,10 +536,28 @@ void decode_sliced_multiset(const Chunk &chunk, RunStarts starts, Axes<float> ou
     }
 
     const UploadedStream first0(chunk.residuals[0]), first1(chunk.residuals[1]), first2(chunk.residuals[2]);
-    const UploadedStream gaps(chunk.gaps);
-    const VelocityStreamViews views{{first0.view(), first1.view(), first2.view()}, gaps.view()};
-    decode_velocity_slices<Gap><<<blocks, slice_threads, 0, cuda_stream()>>>(views, starts, chunk.n, chunk.velocity,
-                                                        offsets.get(), output, error);
+    DeviceBuffer<Gap> raw_gaps(chunk.gaps.token ? chunk.n : 0);
+    std::optional<UploadedStream> golomb;
+    if (chunk.gaps.token) {
+        DeviceBuffer<uint8_t> contexts(chunk.n);
+        DeviceBuffer<uint16_t> sizes(blocks);
+        prepare_gap_tokens<<<blocks, slice_threads, 0, cuda_stream()>>>(
+            starts, static_cast<const uint32_t *>(nullptr), chunk.n,
+            raw_gaps.get(), contexts.get(), sizes.get());
+        cuda_check(cudaGetLastError());
+        decode_token_stream(chunk.gaps, chunk.n, gap_token_contexts, sizes.get(), contexts.get(),
+                            raw_gaps.get(), error);
+        uint32_t bad;
+        cuda_transfer(&bad, error, sizeof(bad), cudaMemcpyDeviceToHost);
+        if (bad)
+            throw std::runtime_error("Invalid HPZ file: malformed token gap stream");
+    } else {
+        golomb.emplace(chunk.gaps);
+    }
+    const VelocityStreamViews views{{first0.view(), first1.view(), first2.view()},
+                                     golomb ? golomb->view() : StreamView{}};
+    decode_velocity_slices<Gap><<<blocks, slice_threads, 0, cuda_stream()>>>(
+        views, starts, chunk.n, chunk.velocity, offsets.get(), output, error, raw_gaps.get());
     cuda_check(cudaGetLastError());
 }
 

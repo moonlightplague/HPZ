@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -10,6 +11,7 @@ namespace hpz {
 
 enum class EbMode { Abs, Rel, RelMin };
 enum class Mode { High, Fast };
+enum class Entropy { Golomb, Token };
 
 struct Options {
     EbMode eb_mode = EbMode::Rel;
@@ -23,6 +25,7 @@ struct Options {
     bool store_order = false;
     int device = 0;
     int streams = 3;
+    Entropy entropy = Entropy::Golomb;
 };
 
 struct Fields {
@@ -56,5 +59,22 @@ size_t decompress_chunk(const uint8_t *buf, size_t len, uint32_t chunk, float *o
 // beyond the stored bound.
 void decompress_verified(const uint8_t *buf, size_t len, const Fields &original, float *out[6]);
 void decompress_verified(const uint8_t *buf, size_t len, const Fields &original, float *out[6], int streams);
+
+struct FieldErrors {
+    double maximum_error = 0;
+    double squared_error_sum = 0;
+    float minimum = std::numeric_limits<float>::infinity();
+    float maximum = -std::numeric_limits<float>::infinity();
+    uint64_t over_bound = 0;
+};
+
+struct VerificationStats {
+    uint64_t particles = 0, position_bytes = 0, velocity_bytes = 0, metadata_bytes = 0;
+    std::array<FieldErrors, 6> fields{};
+};
+
+// Verify codec-order output and measure errors against the matching original rows.
+VerificationStats decompress_with_stats(const uint8_t *buf, size_t len, const Fields &original,
+                                        float *out[6], int streams);
 
 } // namespace hpz

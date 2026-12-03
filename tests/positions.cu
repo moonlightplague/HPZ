@@ -1,6 +1,7 @@
 #include "../src/cuda_util.cuh"
 #include "../src/golomb.cuh"
 #include "../src/hilbert.cuh"
+#include "../src/token_entropy.cuh"
 #include "../src/velocity_quantization.cuh"
 #include "hpz/hpz.hpp"
 
@@ -95,6 +96,55 @@ void test_coder() {
     input.back() = 13;
     coder_roundtrip(input);
     coder_roundtrip(std::vector<T>{0});
+}
+
+void token_code_roundtrip() {
+    const uint32_t n = 5 * superblock + 11;
+    const uint32_t blocks = superblocks(n);
+    std::vector<uint64_t> values(n), decoded(n, UINT64_MAX);
+    std::vector<uint8_t> contexts(n);
+    std::vector<uint16_t> lengths(blocks, superblock);
+    lengths[1] = 0;
+    lengths.back() = n % superblock;
+    for (uint32_t i = 0; i < n; ++i) {
+        contexts[i] = i % gap_token_contexts;
+        if (i % 19 == 0)
+            values[i] = UINT64_MAX - i;
+        else if (i % 7 == 0)
+            values[i] = 1ull << (i % 64);
+        else
+            values[i] = i % 6;
+    }
+
+    DeviceBuffer<uint64_t> source(n), destination(n);
+    DeviceBuffer<uint8_t> device_contexts(n);
+    DeviceBuffer<uint16_t> slice_sizes(blocks);
+    DeviceBuffer<uint32_t> error(1);
+    source.upload(values.data(), n);
+    destination.upload(decoded.data(), n);
+    device_contexts.upload(contexts.data(), n);
+    slice_sizes.upload(lengths.data(), blocks);
+    cuda_zero(error.get(), sizeof(uint32_t));
+
+    Stream stream;
+    stream.words.resize(size_t(n) * 2); // Raw control size for this coder test.
+    const ArraySource<uint64_t> input{source.get(), n};
+    try_token_stream<gap_token_contexts>(
+        stream, TokenInput<ArraySource<uint64_t>>{input, n, slice_sizes.get(), device_contexts.get()});
+    check(stream.token, "Token coder selected for the adversarial round trip");
+    decode_token_stream(stream, n, gap_token_contexts, slice_sizes.get(), device_contexts.get(),
+                        destination.get(), error.get());
+    check_decode_error(error, "Token decoder rejected a valid stream");
+    destination.download(decoded.data(), n);
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint64_t expected = i % superblock < lengths[i / superblock] ? values[i] : UINT64_MAX;
+        check(decoded[i] == expected, "Token round trip across sparse and full slices");
+    }
+    stream.codes[0] = token_code_bits + 1;
+    rejects([&] {
+        decode_token_stream(stream, n, gap_token_contexts, slice_sizes.get(), device_contexts.get(),
+                            destination.get(), error.get());
+    });
 }
 
 hpz::Options position_options() {
@@ -296,7 +346,12 @@ void lossless_exceptions(hpz::Mode mode = hpz::Mode::High) {
     check(file[exception_count] == 7, "Exception count");
     float output[6][n]{};
     float *out[] = {output[0], output[1], output[2], output[3], output[4], output[5]};
-    hpz::decompress_verified(file.data(), file.size(), input, out);
+    const auto stats = hpz::decompress_with_stats(file.data(), file.size(), input, out, 1);
+    check(stats.particles == n && stats.position_bytes + stats.velocity_bytes + stats.metadata_bytes == file.size(),
+          "Verified field and file statistics");
+    for (const auto &field : stats.fields)
+        check(field.maximum_error == 0 && field.squared_error_sum == 0 && field.over_bound == 0,
+              "Lossless field statistics");
     const float *expected[] = {x, y, z, vx, vy, vz};
     for (int axis = 0; axis < 6; ++axis)
         check(std::memcmp(output[axis], expected[axis], n * sizeof(float)) == 0, "Lossless exception data");
@@ -438,6 +493,7 @@ int main(int argc, char **argv) {
     try {
         test_coder<uint32_t>();
         test_coder<uint64_t>();
+        token_code_roundtrip();
         positions_roundtrip(hpz::EbMode::Abs, 0.25, false);
         positions_roundtrip(hpz::EbMode::Abs, 0.001, false);
         positions_roundtrip(hpz::EbMode::Rel, 0.0001, true);
