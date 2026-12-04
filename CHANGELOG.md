@@ -36,3 +36,5 @@
   document the signed 16-bit velocity limit at `rel-min 1e-5`.
 - Streamline the README and move CLI, API, compression method, and validation
   details into linked guides under `docs/`.
+- Compare full HACC position and six-field codecs at four relative error
+  targets, including total compressed size, file throughput, and bound checks.
