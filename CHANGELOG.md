@@ -38,3 +38,5 @@
   details into linked guides under `docs/`.
 - Compare full HACC position and six-field codecs at four relative error
   targets, including total compressed size, file throughput, and bound checks.
+- Add GPU kernel throughput to both HACC codec tables and label the existing
+  file-to-file rates as I/O throughput.
