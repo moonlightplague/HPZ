@@ -34,3 +34,5 @@
   increase in small reconstructed groups at relative `1e-3`.
 - Record the seven supported HM1 compression bounds across both modes and
   document the signed 16-bit velocity limit at `rel-min 1e-5`.
+- Streamline the README and move CLI, API, compression method, and validation
+  details into linked guides under `docs/`.

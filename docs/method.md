@@ -1,0 +1,85 @@
+# Compression method
+
+HPZ compresses finite float32 positions and velocities in independent chunks
+that share a global quantization grid. The decoder emits particles in codec
+order and preserves the association between the fields of each particle.
+
+## Quantization and error bounds
+
+HPZ derives an absolute error bound for each field from the
+[selected bound mode](usage.md#error-bounds). It maps positions to grid cells
+and reconstructs them at the cell centers. It rounds velocities to signed
+integer multiples of the quantization step. The step is slightly smaller than
+twice the bound to account for float32 rounding. The encoder checks each value
+against the decoder's reconstruction and stores any finite value that misses
+the bound as a lossless exception. Position coordinates support up to 21 bits
+per axis, and velocity coordinates use signed 16-bit integers.
+
+## Sorting and coding
+
+A particle's sort key places the Morton code of its position cell above the
+Hilbert code of its quantized velocity. Positions-only compression uses the
+Morton code alone. Sorting groups particles by cell and orders their
+velocities within the cell. HPZ run-length encodes the positions as cell
+deltas and run counts.
+
+- **HIGH** is the default and radix-sorts all particles in each chunk.
+- **FAST** sorts tiles independently within each chunk. The FAST tile kernel
+  fuses quantization, sorting, position encoding, and planning for K-scheme
+  velocity slices before stream compaction.
+
+The **K scheme** uses Hilbert-key multisets when the complete composite key
+fits in 64 bits. Segments split at position run starts and at the boundaries of
+particle superblocks of up to 1,024 rows. Each superblock stores three residual
+slices for the first velocity of each segment and a gap slice for the remaining
+velocities. Residuals predict the first velocity from the previous segment's
+first velocity, starting at zero in each superblock. Gaps are differences
+between consecutive Hilbert keys in a segment.
+
+The **L scheme** uses a truncated velocity key and Lorenzo residuals for wider
+composite keys. In this scheme the encoder carries row indices through the
+sort so it can gather the velocities in codec order.
+
+## Entropy coding
+
+The default Golomb-family coder selects Rice, Exp-Golomb, or fixed-width
+coding for groups of up to 32 values. Token mode tries canonical Huffman
+coding on HIGH position streams and K velocity gaps. The encoder keeps the
+smaller representation per stream after counting table bytes and padding.
+Gap tables are conditioned on segment length. The decoder uses the file
+metadata to select the representation for each stream.
+
+## HPZ v1 record layouts
+
+### Sliced K records
+
+Bit 0 at byte offset 19 in a chunk header identifies sliced K streams. Each of the
+four velocity stream headers carries a trailing little-endian `u32` giving the
+total number of code bytes. Each stream has `ceil(n / 1024)` superblocks, where
+`n` is the chunk's particle count.
+The decoder derives the code count of each slice from the position run-start
+flags. A partial warp encodes only the values present, and the payload is
+padded to a 32-bit word boundary. The position and L stream layouts retain
+their original v1 encoding.
+
+### FAST records
+
+FAST sets mode byte 18 to 1 and stores the tile size at byte offset 20 in the
+chunk header. The two position stream headers each carry a trailing
+little-endian `u32` code-byte count. Each tile starts a position run superblock,
+and an additional `u16` run count per superblock follows the particle totals.
+Velocity slices use the same layout as HIGH.
+
+### Token streams
+
+In v1, chunk flag bit 1 at byte offset 19 enables a token stream mask at byte
+offset 125. Bits 0, 1, and 5 select cell deltas, run counts, and velocity gaps.
+A token stream stores 252 one-byte canonical code lengths per table in its
+code region. Position streams use one table. Gap streams use nine tables,
+indexed by the segment-length bit count capped at ten, minus two. Payload
+symbols store the Huffman token followed by the remaining low bits, and each
+slice ends at a 32-bit word boundary.
+
+The reader also accepts packed K streams written by M2. The
+[format implementation](../src/format.cpp) contains the complete serialization
+and parsing logic.
