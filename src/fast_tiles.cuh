@@ -367,21 +367,18 @@ public:
         TileLayout total;
         cuda_transfer(&total, offsets.get() + slots_, sizeof(total), cudaMemcpyDeviceToHost);
         DeviceBuffer<uint8_t> cell_codes(total.codes), count_codes(total.codes);
-        DeviceBuffer<uint32_t> cells(total.cell_words), counts(total.count_words);
         DeviceBuffer<TileBlock> blocks(total.blocks);
-        const PackedTiles output{cell_codes.get(), count_codes.get(), cells.get(), counts.get(), blocks.get()};
+        const PackedTiles output{cell_codes.get(), count_codes.get(),
+                                 chunk.cells.allocate_words(total.cell_words),
+                                 chunk.counts.allocate_words(total.count_words), blocks.get()};
         compact_tiles<<<slots_, 128, 0, cuda_stream()>>>(view(), offsets.get(), output);
         cuda_check(cudaGetLastError());
 
         chunk.runs = total.runs;
         chunk.cells.codes.resize(total.codes);
         chunk.counts.codes.resize(total.codes);
-        chunk.cells.words.resize(total.cell_words);
-        chunk.counts.words.resize(total.count_words);
         cell_codes.download(chunk.cells.codes.data(), total.codes);
         count_codes.download(chunk.counts.codes.data(), total.codes);
-        cells.download(chunk.cells.words.data(), total.cell_words);
-        counts.download(chunk.counts.words.data(), total.count_words);
         std::vector<TileBlock> metadata(total.blocks);
         blocks.download(metadata.data(), total.blocks);
         chunk.tile_runs.reserve(total.blocks);

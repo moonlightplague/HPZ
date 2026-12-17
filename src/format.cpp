@@ -90,7 +90,7 @@ void write_stream_header(std::vector<uint8_t> &file, const Stream &stream, uint8
     put(file, width);
     put(file, static_cast<uint64_t>(count));
     put(file, static_cast<uint32_t>(stream.sizes.size()));
-    put(file, static_cast<uint64_t>(stream.words.size()));
+    put(file, static_cast<uint64_t>(stream.word_count));
     if (sliced)
         put(file, static_cast<uint32_t>(stream.codes.size()));
 }
@@ -160,7 +160,11 @@ std::vector<T> read_words(Reader &reader, size_t count) {
 void write_stream(std::vector<uint8_t> &file, const Stream &stream) {
     write_words(file, stream.codes);
     write_words(file, stream.sizes);
-    write_words(file, stream.words);
+    if (stream.word_count) {
+        const size_t offset = file.size();
+        file.resize(offset + stream.word_count * sizeof(uint32_t));
+        stream.encoded->download(file.data() + offset, stream.word_count);
+    }
 }
 
 Stream read_stream(Reader &reader, StreamHeader header, uint32_t max_words) {
@@ -178,7 +182,10 @@ Stream read_stream(Reader &reader, StreamHeader header, uint32_t max_words) {
     }
     if (total != header.words)
         invalid("stream size");
-    stream.words = read_words<uint32_t>(reader, header.words);
+    if (header.words > reader.remaining() / sizeof(uint32_t))
+        invalid("truncated stream");
+    stream.word_count = header.words;
+    stream.file_words = reader.take(header.words * sizeof(uint32_t));
     return stream;
 }
 
@@ -199,7 +206,7 @@ std::vector<uint8_t> begin_file(const Options &options, uint64_t n, uint32_t chu
     return file;
 }
 
-void append_chunk(std::vector<uint8_t> &file, uint32_t index, const Chunk &chunk) {
+void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, const Chunk &chunk) {
     const size_t start = file.size();
     const PositionParams &position = chunk.position;
     const VelocityParams &velocity = chunk.velocity;
@@ -254,6 +261,25 @@ void append_chunk(std::vector<uint8_t> &file, uint32_t index, const Chunk &chunk
     if (multiset)
         write_stream_header(file, chunk.gaps, 5, gap_width, chunk.n - chunk.segments, chunk.sliced_velocities);
 
+    // Estimate the final size from the first chunk before downloading its
+    // payload. Fall back to geometric growth for uneven chunks.
+    size_t bytes = stream_bytes(chunk.cells) + stream_bytes(chunk.counts) + stream_bytes(chunk.gaps) +
+                   chunk.totals.size() * 4 + chunk.tile_runs.size() * 2 + chunk.exceptions.size() * 9;
+    for (const Stream &stream : chunk.residuals)
+        bytes += stream_bytes(stream);
+    if (bytes > file.max_size() - file.size())
+        throw std::length_error("HPZ file is too large");
+    const size_t chunk_bytes = file.size() - start + bytes;
+    if (index == 0 && chunks > 1 && chunk_bytes <= (file.max_size() - start) / chunks) {
+        try {
+            file.reserve(start + chunks * chunk_bytes);
+        } catch (const std::bad_alloc &) {
+            // An unusually large first chunk can overestimate the file size.
+        }
+    }
+    if (bytes > file.capacity() - file.size())
+        file.reserve(std::max(file.size() + bytes, std::min(file.max_size(), 2 * file.capacity())));
+
     write_stream(file, chunk.cells);
     write_stream(file, chunk.counts);
     if (has_velocity) {
@@ -262,8 +288,7 @@ void append_chunk(std::vector<uint8_t> &file, uint32_t index, const Chunk &chunk
     }
     if (multiset)
         write_stream(file, chunk.gaps);
-    for (uint32_t total : chunk.totals)
-        put(file, total);
+    write_words(file, chunk.totals);
     write_words(file, chunk.tile_runs);
     for (const Exception &exception : chunk.exceptions) {
         put(file, exception.row);

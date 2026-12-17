@@ -1,8 +1,10 @@
 #pragma once
 
 #include "hpz/hpz.hpp"
+#include "cuda_util.cuh"
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace hpz::detail {
@@ -42,9 +44,29 @@ enum class Scheme : uint8_t { Position, Multiset, Lorenzo };
 struct Stream {
     std::vector<uint8_t> codes;
     std::vector<uint16_t> sizes;
-    std::vector<uint32_t> words;
     bool token{};
+
+    // Encode directly into GPU storage until the final file offset is known.
+    // Decode borrows potentially unaligned bytes from the caller's HPZ file.
+    size_t word_count{};
+    std::unique_ptr<DeviceBuffer<uint32_t>> encoded;
+    const uint8_t *file_words = nullptr;
+
+    uint32_t *allocate_words(size_t count) {
+        word_count = count;
+        encoded = std::make_unique<DeviceBuffer<uint32_t>>(count);
+        return encoded->get();
+    }
+
+    void upload_words(uint32_t *destination) const {
+        cuda_transfer(destination, file_words, word_count * sizeof(uint32_t), cudaMemcpyHostToDevice);
+    }
 };
+
+inline size_t stream_bytes(const Stream &stream) {
+    return stream.codes.size() + stream.sizes.size() * sizeof(uint16_t) +
+           stream.word_count * sizeof(uint32_t);
+}
 
 struct Exception {
     uint32_t row;
@@ -79,7 +101,7 @@ struct Directory {
 };
 
 std::vector<uint8_t> begin_file(const Options &options, uint64_t n, uint32_t chunks);
-void append_chunk(std::vector<uint8_t> &file, uint32_t index, const Chunk &chunk);
+void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, const Chunk &chunk);
 Directory read_directory(const uint8_t *buf, size_t len);
 Chunk read_chunk(const uint8_t *buf, const ChunkEntry &entry, bool positions_only);
 

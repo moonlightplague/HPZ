@@ -2,8 +2,9 @@
 
 ## Unreleased
 
+- Transfer compressed payloads directly between the GPU and HPZ file, estimate
+  file capacity, and avoid per-call pinned staging for host fields.
 - Report per-call process CPU and wall times alongside the resident benchmark timings.
-
 - Implement positions-only HIGH compression and decompression with CUDA, strict
   position bounds, checksummed HPZ v1 files, and random-access chunk decoding.
 - Add the C++ API, command-line tool, and GPU regression tests.

@@ -127,11 +127,15 @@ void token_code_roundtrip() {
     cuda_zero(error.get(), sizeof(uint32_t));
 
     Stream stream;
-    stream.words.resize(size_t(n) * 2); // Raw control size for this coder test.
+    stream.word_count = size_t(n) * 2; // Raw control size for this coder test.
     const ArraySource<uint64_t> input{source.get(), n};
     try_token_stream<gap_token_contexts>(
         stream, TokenInput<ArraySource<uint64_t>>{input, n, slice_sizes.get(), device_contexts.get()});
     check(stream.token, "Token coder selected for the adversarial round trip");
+    std::vector<uint8_t> file(stream.word_count * sizeof(uint32_t) + 1);
+    stream.encoded->download(file.data() + 1, stream.word_count);
+    stream.encoded.reset();
+    stream.file_words = file.data() + 1;
     decode_token_stream(stream, n, gap_token_contexts, slice_sizes.get(), device_contexts.get(),
                         destination.get(), error.get());
     check_decode_error(error, "Token decoder rejected a valid stream");
@@ -406,6 +410,28 @@ void sliced_chunks_and_empty_gaps() {
         check(arrays[field] == (field < 3 ? axis : velocity), "Multi-stream decode output");
 }
 
+void reused_stream_payloads() {
+    // Reuse a worker while the previous chunk is being assembled, with a
+    // nonempty payload and a partial final chunk.
+    std::vector<float> axis(2 * min_chunk + 137);
+    for (size_t i = 0; i < axis.size(); ++i)
+        axis[i] = float((i * 97) % 1021);
+    const hpz::Fields fields{axis.data(), axis.data(), axis.data(), axis.data(), axis.data(), axis.data(),
+                             axis.size()};
+    hpz::Options options;
+    options.chunk = min_chunk;
+    options.entropy = hpz::Entropy::Token;
+    options.streams = 2;
+    const auto parallel = hpz::compress(fields, options);
+    options.streams = 1;
+    check(parallel == hpz::compress(fields, options), "Stable payloads on reused CUDA streams");
+    std::vector<float> output(6 * axis.size());
+    float *out[6];
+    for (int i = 0; i < 6; ++i)
+        out[i] = output.data() + i * axis.size();
+    hpz::decompress_verified(parallel.data(), parallel.size(), fields, out, 2);
+}
+
 void fast_positions() {
     constexpr uint32_t n = 8193;
     std::vector<float> x(n), y(n), z(n);
@@ -510,6 +536,7 @@ int main(int argc, char **argv) {
         if (argc > 1)
             legacy_multiset(argv[1]);
         sliced_chunks_and_empty_gaps();
+        reused_stream_payloads();
         edge_cases();
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

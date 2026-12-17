@@ -46,8 +46,9 @@ position range measurement in absolute mode.
 
 The default chunk size is 33,554,432 particles. `--chunk` accepts 1,048,576 to
 268,435,456. Chunks share a global quantization grid and run on up to three CUDA
-streams by default. Multiple streams use pinned staging to overlap host
-transfers with GPU work. Set `--streams N` to change concurrency and
+streams by default. HPZ transfers fields directly between caller buffers and
+the GPU. Callers can supply pinned host arrays to allow asynchronous transfers.
+Set `--streams N` to change concurrency and
 `--device N` to select the GPU. HPZ retries with one stream if a parallel CUDA
 allocation fails.
 

@@ -36,11 +36,9 @@ Stream encode_stream(Source source) {
 
     uint64_t words;
     cuda_transfer(&words, offsets.get() + blocks, sizeof(words), cudaMemcpyDeviceToHost);
-    stream.words.resize(words);
-    DeviceBuffer<uint32_t> payload(words);
-    write_stream<T><<<blocks, superblock, 0, cuda_stream()>>>(source, codes.get(), offsets.get(), payload.get());
+    uint32_t *payload = stream.allocate_words(words);
+    write_stream<T><<<blocks, superblock, 0, cuda_stream()>>>(source, codes.get(), offsets.get(), payload);
     cuda_check(cudaGetLastError());
-    payload.download(stream.words.data(), words);
     codes.download(stream.codes.data(), stream.codes.size());
     std::vector<uint32_t> word_sizes(blocks);
     sizes.download(word_sizes.data(), blocks);
@@ -59,11 +57,11 @@ std::vector<uint64_t> offsets(const std::vector<T> &sizes) {
 class UploadedStream {
 public:
     explicit UploadedStream(const Stream &stream)
-        : codes_(stream.codes.size()), offsets_(stream.sizes.size() + 1), words_(stream.words.size()) {
+        : codes_(stream.codes.size()), offsets_(stream.sizes.size() + 1), words_(stream.word_count) {
         const auto word_offsets = offsets(stream.sizes);
         codes_.upload(stream.codes.data(), stream.codes.size());
         offsets_.upload(word_offsets.data(), word_offsets.size());
-        words_.upload(stream.words.data(), stream.words.size());
+        stream.upload_words(words_.get());
     }
 
     StreamView view() const { return {codes_.get(), offsets_.get(), words_.get()}; }

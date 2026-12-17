@@ -477,10 +477,7 @@ void decode_chunk(const Chunk &chunk, Channels<float> output, bool on_device,
     DeviceBuffer<float> device_output(on_device ? 0 : size_t(chunk.n) * channels);
     Channels<float> decoded = output;
     const size_t axis_bytes = size_t(chunk.n) * sizeof(float);
-    const size_t output_bytes = axis_bytes * channels;
     if (!on_device) {
-        if (execution_stream->staged())
-            execution_stream->reserve_output(output_bytes);
         for (int axis = 0; axis < channels; ++axis)
             decoded.data[axis] = device_output.get() + size_t(chunk.n) * axis;
     }
@@ -553,19 +550,10 @@ void decode_chunk(const Chunk &chunk, Channels<float> output, bool on_device,
     }
 
     if (!on_device) {
-        if (execution_stream->staged()) {
-            auto *pinned = static_cast<float *>(execution_stream->output_staging(output_bytes));
-            cuda_check(cudaMemcpyAsync(pinned, device_output.get(), output_bytes, cudaMemcpyDeviceToHost, cuda_stream()));
-            cuda_check(cudaStreamSynchronize(cuda_stream()));
-            for (int axis = 0; axis < channels; ++axis)
-                std::memcpy(output.data[axis], pinned + size_t(axis) * chunk.n, axis_bytes);
-        } else {
-            for (int axis = 0; axis < channels; ++axis) {
-                cuda_check(cudaMemcpyAsync(output.data[axis], decoded.data[axis], axis_bytes,
-                                           cudaMemcpyDeviceToHost, cuda_stream()));
-            }
-            cuda_check(cudaStreamSynchronize(cuda_stream()));
-        }
+        for (int axis = 0; axis < channels; ++axis)
+            cuda_check(cudaMemcpyAsync(output.data[axis], decoded.data[axis], axis_bytes,
+                                       cudaMemcpyDeviceToHost, cuda_stream()));
+        cuda_check(cudaStreamSynchronize(cuda_stream()));
     }
 }
 
@@ -590,11 +578,6 @@ Channels<float> output_channels(float *out[6], int channels, size_t offset) {
 void validate_stream_count(int streams) {
     if (streams < 1)
         throw std::invalid_argument("CUDA stream count must be positive");
-}
-
-uint64_t stream_bytes(const Stream &stream) {
-    return stream.codes.size() + stream.sizes.size() * sizeof(uint16_t) +
-           stream.words.size() * sizeof(uint32_t);
 }
 
 void measure_storage(const Chunk &chunk, VerificationStats &stats) {
@@ -748,7 +731,7 @@ std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
                 encode_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.entropy) :
                 encode_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.entropy);
         }, [&](size_t i, const Chunk &chunk) {
-            append_chunk(file, static_cast<uint32_t>(i), chunk);
+            append_chunk(file, static_cast<uint32_t>(i), static_cast<uint32_t>(chunks), chunk);
         });
         return file;
     });
