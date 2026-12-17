@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Generate v1 stream size tables in existing CUDA kernels and use libdeflate
+  for chunk CRC32 when available, with a zlib fallback.
 - Transfer compressed payloads directly between the GPU and HPZ file, estimate
   file capacity, and avoid per-call pinned staging for host fields.
 - Report per-call process CPU and wall times alongside the resident benchmark timings.

@@ -75,7 +75,7 @@ __device__ TokenCode select_token_code(TokenInput<Values> input, const TokenCode
 }
 
 template<class Values>
-__global__ void plan_token_slices(TokenInput<Values> input, const TokenCode *book, uint32_t *sizes) {
+__global__ void plan_token_slices(TokenInput<Values> input, const TokenCode *book, uint16_t *sizes) {
     using Reduce = cub::BlockReduce<uint32_t, token_threads>;
     __shared__ typename Reduce::TempStorage scratch;
     const uint32_t slice = blockIdx.x;
@@ -174,11 +174,11 @@ void try_token_stream(Stream &stream, TokenInput<Values> input) {
     const uint32_t blocks = superblocks(input.n);
     DeviceBuffer<TokenCode> device_book(bins);
     device_book.upload(book.data(), bins);
-    DeviceBuffer<uint32_t> sizes(blocks + 1);
+    DeviceBuffer<uint16_t> sizes(blocks + 1);
     DeviceBuffer<uint64_t> offsets(blocks + 1);
     plan_token_slices<<<blocks, token_threads, 0, cuda_stream()>>>(input, device_book.get(), sizes.get());
     cuda_check(cudaGetLastError());
-    cuda_zero(sizes.get() + blocks, sizeof(uint32_t));
+    cuda_zero(sizes.get() + blocks, sizeof(uint16_t));
     auto word_counts = thrust::make_transform_iterator(sizes.get(), WordCount{});
     with_cub_storage([&](void *temp, size_t &bytes) {
         return cub::DeviceScan::ExclusiveSum(temp, bytes, word_counts, offsets.get(), blocks + 1, cuda_stream());
@@ -193,9 +193,8 @@ void try_token_stream(Stream &stream, TokenInput<Values> input) {
                                                                   offsets.get(), payload);
     cuda_check(cudaGetLastError());
     stream.codes = std::move(lengths);
-    std::vector<uint32_t> host_sizes(blocks);
-    sizes.download(host_sizes.data(), blocks);
-    stream.sizes.assign(host_sizes.begin(), host_sizes.end());
+    stream.sizes.resize(blocks);
+    sizes.download(stream.sizes.data(), blocks);
     stream.token = true;
 }
 

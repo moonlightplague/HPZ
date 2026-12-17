@@ -57,14 +57,14 @@ void coder_roundtrip(const std::vector<T> &input) {
     const uint32_t blocks = superblocks(input.size());
     DeviceBuffer<T> values(input.size()), decoded(size_t(blocks) * superblock);
     DeviceBuffer<uint8_t> codes(size_t(blocks) * codes_per_superblock);
-    DeviceBuffer<uint32_t> sizes(blocks);
+    DeviceBuffer<uint16_t> sizes(blocks);
     DeviceBuffer<uint64_t> offsets(blocks + 1);
     values.upload(input.data(), input.size());
     const ArraySource<T> source{values.get(), static_cast<uint32_t>(input.size())};
     plan_stream<T><<<blocks, superblock>>>(source, codes.get(), sizes.get());
     cuda_check(cudaGetLastError());
 
-    std::vector<uint32_t> host_sizes(blocks);
+    std::vector<uint16_t> host_sizes(blocks);
     sizes.download(host_sizes.data(), blocks);
     std::vector<uint64_t> host_offsets(blocks + 1);
     for (uint32_t i = 0; i < blocks; ++i)

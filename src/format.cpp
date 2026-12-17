@@ -1,6 +1,10 @@
 #include "internal.hpp"
 
+#ifdef HPZ_LIBDEFLATE_CRC32
+#include <libdeflate.h>
+#else
 #include <zlib.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -29,6 +33,14 @@ static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
 
 [[noreturn]] void invalid(const char *reason) {
     throw std::runtime_error(std::string("Invalid HPZ file: ") + reason);
+}
+
+uint32_t checksum(const uint8_t *data, size_t size) {
+#ifdef HPZ_LIBDEFLATE_CRC32
+    return libdeflate_crc32(0, data, size);
+#else
+    return static_cast<uint32_t>(crc32_z(0, data, size));
+#endif
 }
 
 template<class UInt>
@@ -301,7 +313,7 @@ void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, c
     put(entry, static_cast<uint64_t>(start));
     put(entry, static_cast<uint64_t>(length));
     put(entry, chunk.n);
-    put(entry, static_cast<uint32_t>(crc32_z(0, file.data() + start, length)));
+    put(entry, checksum(file.data() + start, length));
     std::copy(entry.begin(), entry.end(), file.begin() + file_header_size + size_t(index) * entry_size);
 }
 
@@ -349,7 +361,7 @@ Directory read_directory(const uint8_t *buf, size_t len) {
 
 Chunk read_chunk(const uint8_t *buf, const ChunkEntry &entry, bool positions_only) {
     const uint8_t *data = buf + entry.offset;
-    if (crc32_z(0, data, entry.bytes) != entry.crc)
+    if (checksum(data, entry.bytes) != entry.crc)
         invalid("chunk CRC32 mismatch");
 
     Reader reader(data, entry.bytes);

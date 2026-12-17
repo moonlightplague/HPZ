@@ -23,12 +23,12 @@ Stream encode_stream(Source source) {
     stream.codes.resize(size_t(blocks) * codes_per_superblock);
     stream.sizes.resize(blocks);
     DeviceBuffer<uint8_t> codes(stream.codes.size());
-    DeviceBuffer<uint32_t> sizes(blocks + 1);
+    DeviceBuffer<uint16_t> sizes(blocks + 1);
     DeviceBuffer<uint64_t> offsets(blocks + 1);
 
     plan_stream<T><<<blocks, superblock, 0, cuda_stream()>>>(source, codes.get(), sizes.get());
     cuda_check(cudaGetLastError());
-    cuda_zero(sizes.get() + blocks, sizeof(uint32_t));
+    cuda_zero(sizes.get() + blocks, sizeof(uint16_t));
     auto word_counts = thrust::make_transform_iterator(sizes.get(), WordCount{});
     with_cub_storage([&](void *temp, size_t &bytes) {
         return cub::DeviceScan::ExclusiveSum(temp, bytes, word_counts, offsets.get(), blocks + 1, cuda_stream());
@@ -40,9 +40,7 @@ Stream encode_stream(Source source) {
     write_stream<T><<<blocks, superblock, 0, cuda_stream()>>>(source, codes.get(), offsets.get(), payload);
     cuda_check(cudaGetLastError());
     codes.download(stream.codes.data(), stream.codes.size());
-    std::vector<uint32_t> word_sizes(blocks);
-    sizes.download(word_sizes.data(), blocks);
-    std::copy(word_sizes.begin(), word_sizes.end(), stream.sizes.begin());
+    sizes.download(stream.sizes.data(), blocks);
     return stream;
 }
 
