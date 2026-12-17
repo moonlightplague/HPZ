@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Record HPZ CPU profiles, the GPZ reference, HACC before-and-after timings,
+  byte comparisons, and error-bound and kernel-throughput checks.
 - Generate v1 stream size tables in existing CUDA kernels and use libdeflate
   for chunk CRC32 when available, with a zlib fallback.
 - Transfer compressed payloads directly between the GPU and HPZ file, estimate

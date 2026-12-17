@@ -83,6 +83,9 @@ RTX 5090. Each field has one compression and one decompression sample.
 
 ## Resident throughput
 
+The [CPU overhead report](cpu-overhead.md) compares process CPU time, wall
+time and kernel throughput before and after the transfer and metadata changes.
+
 Build the optional in-memory runner.
 
 ```sh
