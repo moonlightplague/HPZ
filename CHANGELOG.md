@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Plot HACC XYZ bitrate, PSNR and compression throughput, and report measured
+  transfer volumes and target compliance in a 12-row comparison.
+- Measure HACC XYZ compression for XnYGZip, GPZ and HPZ, including ordered
+  reconstruction errors, host-to-host latency and GPU kernel intervals.
+- Record HPZ CPU profiles, the GPZ reference, HACC before-and-after timings,
+  byte comparisons, and error-bound and kernel-throughput checks.
+- Generate v1 stream size tables in existing CUDA kernels and use libdeflate
+  for chunk CRC32 when available, with a zlib fallback.
+- Transfer compressed payloads directly between the GPU and HPZ file, estimate
+  file capacity, and avoid per-call pinned staging for host fields.
+- Report per-call process CPU and wall times alongside the resident benchmark timings.
 - Implement positions-only HIGH compression and decompression with CUDA, strict
   position bounds, checksummed HPZ v1 files, and random-access chunk decoding.
 - Add the C++ API, command-line tool, and GPU regression tests.

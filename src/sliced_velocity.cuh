@@ -176,6 +176,7 @@ plan_velocity_slices(const Key *keys, uint32_t n, VelocityParams params, Velocit
 struct SlicedStreams {
     uint8_t *codes[4];
     uint32_t *words[4];
+    uint16_t *sizes;
 };
 
 template<class T>
@@ -214,6 +215,13 @@ write_velocity_slices(const Key *keys, uint32_t n, VelocityParams params, const 
     const uint32_t segments = make_velocity_symbols(keys + start, valid, params, symbols);
     const SliceLayout begin = offsets[sb];
     const SliceLayout end = offsets[sb + 1];
+    // Emit the four v1 size tables in stream order while the prefix
+    // differences are already available. Each slice has at most 2048 words.
+    if (threadIdx.x == 0) {
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+            output.sizes[j * gridDim.x + sb] = static_cast<uint16_t>(end.words[j] - begin.words[j]);
+    }
     const uint8_t *block_codes = codes + sb * 4 * codes_per_superblock;
     for (int axis = 0; axis < 3; ++axis) {
         write_velocity_slice(symbols.first[axis], segments, block_codes + axis * codes_per_superblock,
@@ -241,30 +249,26 @@ void encode_velocity_slices(Chunk &chunk, const Key *keys, VelocityPlans plan = 
     const uint32_t code_count[] = {total.counts.first_codes, total.counts.first_codes,
                                   total.counts.first_codes, total.counts.gap_codes};
     DeviceBuffer<uint8_t> codes0(code_count[0]), codes1(code_count[1]), codes2(code_count[2]), codes3(code_count[3]);
-    DeviceBuffer<uint32_t> words0(total.words[0]), words1(total.words[1]), words2(total.words[2]), words3(total.words[3]);
+    Stream *streams[] = {&chunk.residuals[0], &chunk.residuals[1], &chunk.residuals[2], &chunk.gaps};
     const DeviceBuffer<uint8_t> *codes[] = {&codes0, &codes1, &codes2, &codes3};
-    const DeviceBuffer<uint32_t> *words[] = {&words0, &words1, &words2, &words3};
+    DeviceBuffer<uint16_t> sizes(4 * blocks);
     SlicedStreams view;
+    view.sizes = sizes.get();
     for (int j = 0; j < 4; ++j) {
         view.codes[j] = codes[j]->get();
-        view.words[j] = words[j]->get();
+        view.words[j] = streams[j]->allocate_words(total.words[j]);
     }
     write_velocity_slices<Key, Gap><<<blocks, slice_threads, 0, cuda_stream()>>>(keys, chunk.n, chunk.velocity,
                                                             plan.codes, offsets.get(), view);
     cuda_check(cudaGetLastError());
 
-    std::vector<SliceLayout> sizes(blocks);
-    cuda_transfer(sizes.data(), plan.layouts, size_t(blocks) * sizeof(SliceLayout), cudaMemcpyDeviceToHost);
-    Stream *streams[] = {&chunk.residuals[0], &chunk.residuals[1], &chunk.residuals[2], &chunk.gaps};
     for (int j = 0; j < 4; ++j) {
         Stream &stream = *streams[j];
         stream.codes.resize(code_count[j]);
         codes[j]->download(stream.codes.data(), code_count[j]);
-        stream.words.resize(total.words[j]);
-        words[j]->download(stream.words.data(), total.words[j]);
-        stream.sizes.reserve(blocks);
-        for (const SliceLayout &slice : sizes)
-            stream.sizes.push_back(static_cast<uint16_t>(slice.words[j]));
+        stream.sizes.resize(blocks);
+        cuda_transfer(stream.sizes.data(), sizes.get() + j * blocks, blocks * sizeof(uint16_t),
+                      cudaMemcpyDeviceToHost);
     }
     chunk.segments = total.counts.segments;
     chunk.sliced_velocities = true;

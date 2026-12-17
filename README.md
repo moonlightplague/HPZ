@@ -7,7 +7,11 @@ codec order.
 ## Installation
 
 Use Linux, a CUDA-capable NVIDIA GPU, CUDA 12.8 or newer, a C++17 compiler,
-CMake 3.24 or newer, and zlib. Run these commands from the repository root.
+CMake 3.24 or newer, and zlib. CMake uses the optional libdeflate shared library
+for CRC32 when its CMake package is installed. Set
+`-DCMAKE_DISABLE_FIND_PACKAGE_libdeflate=ON` to use zlib for CRC32.
+
+Run these commands from the repository root.
 The example targets an RTX 5090. Set `CMAKE_CUDA_ARCHITECTURES` for your GPU and
 adjust the `nvcc` path for your CUDA installation.
 
