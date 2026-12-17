@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Plot HACC XYZ bitrate, PSNR and compression throughput, and report measured
+  transfer volumes and target compliance in a 12-row comparison.
+- Measure HACC XYZ compression for XnYGZip, GPZ and HPZ, including ordered
+  reconstruction errors, host-to-host latency and GPU kernel intervals.
 - Record HPZ CPU profiles, the GPZ reference, HACC before-and-after timings,
   byte comparisons, and error-bound and kernel-throughput checks.
 - Generate v1 stream size tables in existing CUDA kernels and use libdeflate
