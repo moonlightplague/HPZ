@@ -21,23 +21,31 @@ def kernel_times(path):
             ORDER BY start
         """)
         samples = []
+        transfers = []
         elapsed = None
         for name, start, end in rows:
             if name.startswith("xyz_begin"):
                 if elapsed is not None:
                     raise ValueError("Unpaired begin marker")
-                elapsed, last = 0, end
+                elapsed, last, begin = 0, end, end
             elif name.startswith("xyz_end"):
                 if not elapsed or last > start:
                     raise ValueError("Empty or incomplete sample")
                 samples.append(elapsed)
+                # CUPTI copy kinds 1 and 2 are host-to-device and device-to-host.
+                copies = db.execute("""
+                    SELECT copyKind, SUM(bytes) FROM CUPTI_ACTIVITY_KIND_MEMCPY
+                    WHERE start >= ? AND end <= ? AND copyKind IN (1, 2)
+                    GROUP BY copyKind
+                """, (begin, start))
+                transfers.append(dict(copies))
                 elapsed = None
             elif elapsed is not None:
                 elapsed += max(0, end - max(start, last))
                 last = max(last, end)
         if elapsed is not None or len(samples) != 5 * len(TARGETS):
             raise ValueError(f"Unexpected number of kernel samples in {path}")
-        return samples
+        return samples, transfers
 
 
 def records(path):
@@ -48,7 +56,7 @@ def records(path):
 def collect(codec):
     runs = records(BUILD / f"{codec}.jsonl")
     traced = records(BUILD / f"{codec}.log")
-    samples = kernel_times(BUILD / f"{codec}.sqlite")
+    samples, transfers = kernel_times(BUILD / f"{codec}.sqlite")
     if len(runs) != len(TARGETS) or len(traced) != len(TARGETS):
         raise ValueError(f"Missing runs for {codec}")
     for i, row in enumerate(runs):
@@ -56,6 +64,8 @@ def collect(codec):
                 any(row[k] != value for k, value in traced[i].items()) or len(row["wall_ms"]) != 5):
             raise ValueError(f"Profile disagrees with the unprofiled run for {codec}")
         row["kernel_ns"] = samples[5*i:5*i+5]
+        for kind, key in ((1, "h2d_bytes"), (2, "d2h_bytes")):
+            row[key] = median(sample[kind] for sample in transfers[5*i:5*i+5])
         n = row["points"]
         raw = 12 * n
         ranges = row["ranges"]

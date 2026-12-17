@@ -1,5 +1,9 @@
 # HPZ phase-two validation
 
+The [HACC XYZ comparison](hacc-xyz-comparison.md) plots bitrate against PSNR
+and compares GPU and total in-memory compression throughput for XnYGZip, GPZ
+and HPZ.
+
 Token mode raised the HIGH compression ratio on the full SDRBench HACC medium
 snapshot from **16.5273× to 17.2115×** at per-field relative bound `1e-3`. That
 is a **4.14% increase** in compression ratio. Both runs verified all
