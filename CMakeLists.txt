@@ -10,6 +10,13 @@ target_include_directories(hpz PUBLIC include)
 target_compile_features(hpz PUBLIC cxx_std_17 PRIVATE cuda_std_17)
 target_link_libraries(hpz PRIVATE CUDA::cudart Threads::Threads ZLIB::ZLIB)
 
+# Use accelerated IEEE CRC32 when available. zlib remains the portable fallback.
+find_package(libdeflate CONFIG QUIET)
+if(TARGET libdeflate::libdeflate_shared)
+    target_link_libraries(hpz PRIVATE libdeflate::libdeflate_shared)
+    target_compile_definitions(hpz PRIVATE HPZ_LIBDEFLATE_CRC32)
+endif()
+
 add_executable(hpz_cli src/cli.cpp)
 set_target_properties(hpz_cli PROPERTIES OUTPUT_NAME hpz)
 target_link_libraries(hpz_cli PRIVATE hpz CUDA::cudart)

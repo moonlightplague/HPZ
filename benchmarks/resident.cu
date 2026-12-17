@@ -4,6 +4,7 @@
 #include <cuda_profiler_api.h>
 
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -16,6 +17,14 @@ using hpz::detail::DeviceBuffer;
 
 __global__ void benchmark_compress() {}
 __global__ void benchmark_decompress() {}
+
+// Include the CPU time of every worker, including time spent inside CUDA.
+double process_ms() {
+    timespec time{};
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &time) != 0)
+        throw std::runtime_error("Cannot read process CPU clock");
+    return time.tv_sec * 1000.0 + time.tv_nsec * 1e-6;
+}
 
 class Event {
 public:
@@ -127,24 +136,31 @@ int main(int argc, char **argv) {
         for (int sample = 0; sample < repeats; ++sample) {
             benchmark_compress<<<1, 1>>>();
             before.record();
+            const double compress_start_cpu = process_ms();
             const auto start = Clock::now();
             const auto encoded = hpz::compress(fields, options);
             const auto compressed = Clock::now();
+            const double compress_cpu = process_ms() - compress_start_cpu;
             after.record();
             const double compression = on_device ? after.milliseconds_since(before) :
                                                     Milliseconds(compressed - start).count();
 
             benchmark_decompress<<<1, 1>>>();
             before.record();
+            const double decompress_start_cpu = process_ms();
             const auto decode_start = Clock::now();
             hpz::decompress(encoded.data(), encoded.size(), out, on_device, options.streams);
             const auto decoded = Clock::now();
+            const double decompress_cpu = process_ms() - decompress_start_cpu;
             after.record();
             const double decompression = on_device ? after.milliseconds_since(before) :
                                                       Milliseconds(decoded - decode_start).count();
             if (sample)
                 std::cout << ',';
             std::cout << "{\"compress_ms\":" << compression << ",\"decompress_ms\":" << decompression
+                      << ",\"compress_cpu_ms\":" << compress_cpu << ",\"decompress_cpu_ms\":" << decompress_cpu
+                      << ",\"compress_wall_ms\":" << Milliseconds(compressed - start).count()
+                      << ",\"decompress_wall_ms\":" << Milliseconds(decoded - decode_start).count()
                       << ",\"compressed_bytes\":" << encoded.size() << '}';
         }
         cuda_check(cudaProfilerStop());

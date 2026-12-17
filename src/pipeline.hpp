@@ -11,7 +11,7 @@
 
 namespace hpz::detail {
 
-// A slot owns one CUDA stream and one pinned staging area. Retire slots in file
+// A slot owns one CUDA stream and its reusable input buffer. Retire slots in file
 // order to keep host buffering bounded even when chunks finish out of order.
 template<class Work, class Consume>
 void process_chunks(size_t count, int concurrency, int device, Work work, Consume consume) {
@@ -34,7 +34,7 @@ void process_chunks(size_t count, int concurrency, int device, Work work, Consum
     std::vector<std::unique_ptr<ExecutionStream>> streams;
     streams.reserve(slots);
     for (size_t slot = 0; slot < slots; ++slot)
-        streams.push_back(std::make_unique<ExecutionStream>(true));
+        streams.push_back(std::make_unique<ExecutionStream>());
     std::vector<std::future<Result>> pending(slots);
     auto submit = [&](size_t index) {
         const size_t slot = index % slots;

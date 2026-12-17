@@ -92,7 +92,7 @@ __device__ WarpCode choose_code(uint64_t value, uint32_t count, bool active) {
 
 template<class T>
 __device__ void plan_block(T value, uint32_t values, uint8_t *codes,
-                           uint32_t &size, uint32_t *block_bits) {
+                           uint16_t &size, uint32_t *block_bits) {
     const uint32_t warp = threadIdx.x / warp_size;
     const uint32_t lane = threadIdx.x % warp_size;
     const uint32_t begin = warp * warp_size;
@@ -115,7 +115,7 @@ __device__ void plan_block(T value, uint32_t values, uint8_t *codes,
 
 template<class T, class Source>
 __global__ void __launch_bounds__(superblock)
-plan_stream(Source source, uint8_t *codes, uint32_t *sizes) {
+plan_stream(Source source, uint8_t *codes, uint16_t *sizes) {
     __shared__ uint32_t block_bits[codes_per_superblock];
     const uint32_t i = blockIdx.x * superblock + threadIdx.x;
     const T value = i < source.count ? source(i) : 0;

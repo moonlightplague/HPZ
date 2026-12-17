@@ -28,22 +28,10 @@ public:
 
         const size_t bytes = size_t(count) * sizeof(float);
         auto *device = static_cast<float *>(execution_stream->input_buffer(bytes * channels));
-        float *pinned = execution_stream->staged() ?
-            static_cast<float *>(execution_stream->input_staging(bytes * channels)) : nullptr;
         for (int axis = 0; axis < channels; ++axis) {
-            const size_t begin = size_t(count) * axis;
-            fields_.data[axis] = device + begin;
-            if (pinned) {
-                std::memcpy(pinned + begin, input[axis] + offset, bytes);
-            } else {
-                cuda_check(cudaMemcpyAsync(device + begin, input[axis] + offset, bytes,
-                                           cudaMemcpyHostToDevice, cuda_stream()));
-            }
-        }
-        if (pinned) {
-            cuda_check(cudaMemcpyAsync(device, pinned, bytes * channels,
+            fields_.data[axis] = device + size_t(count) * axis;
+            cuda_check(cudaMemcpyAsync(device + size_t(count) * axis, input[axis] + offset, bytes,
                                        cudaMemcpyHostToDevice, cuda_stream()));
-            execution_stream->input_copy_queued();
         }
     }
 

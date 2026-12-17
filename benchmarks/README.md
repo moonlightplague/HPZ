@@ -83,6 +83,9 @@ RTX 5090. Each field has one compression and one decompression sample.
 
 ## Resident throughput
 
+The [CPU overhead report](cpu-overhead.md) compares process CPU time, wall
+time and kernel throughput before and after the transfer and metadata changes.
+
 Build the optional in-memory runner.
 
 ```sh
@@ -91,8 +94,9 @@ cmake --build build
 build/hpz_bench data/EXASKY-HACC-data-medium-size 100663296 6 rel 0.001 high token 0 5 host 3
 ```
 
-Host mode keeps raw inputs and outputs in memory and exercises HPZ's pinned
-pipeline when using multiple streams and chunks. Device mode records
+Host mode keeps raw inputs and outputs in memory and uses pageable
+arrays. Each sample includes process CPU time across workers (`*_cpu_ms`) and
+elapsed wall time (`*_wall_ms`). Both exclude dataset loading and warm-up. Device mode records
 synchronized CUDA-event API spans with the input and output arrays on the GPU.
 To measure kernel time, profile the device benchmark with Nsight Systems and
 sum the GPU kernel durations within each marked phase.
