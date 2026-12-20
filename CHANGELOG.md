@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Speed up FAST XYZ encoding for 1,024-point tiles, keep code selectors in
+  shared memory and use native CUDA warp reductions for Golomb planning.
+  Scan host FAST position ranges before upload and test host and device
+  equivalence, partial tiles and exception retries.
 - Plot HACC XYZ bitrate, PSNR and compression throughput, and report measured
   transfer volumes and target compliance in a 12-row comparison.
 - Measure HACC XYZ compression for XnYGZip, GPZ and HPZ, including ordered

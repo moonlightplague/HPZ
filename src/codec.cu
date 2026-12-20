@@ -698,6 +698,8 @@ std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
         cuda_check(cudaStreamSynchronize(nullptr));
     const bool skip_positions = options.domain && options.eb_mode == EbMode::Abs;
     const Extent measured = [&] {
+        if (!fields.on_device && options.positions_only && options.mode == Mode::Fast && !skip_positions)
+            return host_position_extent(fields);
         ExecutionStream stream;
         const StreamBinding binding(stream);
         return measure_extent(fields, options.chunk, skip_positions ? 3 : 0, channels);

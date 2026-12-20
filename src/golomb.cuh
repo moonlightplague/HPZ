@@ -24,10 +24,21 @@ __device__ T warp_sum(T value) {
     return value;
 }
 
-__device__ inline uint64_t warp_max(uint64_t value) {
+#if __CUDA_ARCH__ >= 800
+template<>
+__device__ inline uint32_t warp_sum(uint32_t value) {
+    return __reduce_add_sync(full_warp, value);
+}
+#endif
+
+__device__ inline int warp_width(uint64_t value) {
+#if __CUDA_ARCH__ >= 800
+    return __reduce_max_sync(full_warp, bit_length(value));
+#else
     for (int offset = 16; offset != 0; offset >>= 1)
         value = max(value, __shfl_xor_sync(full_warp, value, offset));
-    return value;
+    return bit_length(value);
+#endif
 }
 
 __device__ inline bool is_raw(int code) {
@@ -46,15 +57,18 @@ struct WarpCode {
 template<class T>
 __device__ WarpCode choose_code(uint64_t value, uint32_t count, bool active) {
     constexpr int type_bits = 8 * sizeof(T);
-    const int width = bit_length(warp_max(value));
+    const int width = warp_width(value);
     if (width == 0)
         return {raw_code, 0};
     uint32_t best = count * width;
     int code = width == 64 ? raw64_code : raw_code + width;
 
-    // Divide each term first when an exact sum could overflow.
+    // A warp of 27-bit values sums exactly in 32 bits. For very wide
+    // symbols divide each term first to avoid overflowing a 64-bit sum.
     uint64_t mean;
-    if (count == warp_size)
+    if (width <= 27)
+        mean = warp_sum(static_cast<uint32_t>(value)) / count;
+    else if (count == warp_size)
         mean = width <= 59 ? warp_sum(value) >> 5 :
                warp_sum(value >> 5) + (warp_sum(value & 31ull) >> 5);
     else if (width <= 59)
