@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Compare optimized FAST XYZ with HIGH and XnYGZip on the full HACC medium
+  snapshot and record matching files and GPU timings for device inputs.
+- Speed up FAST XYZ encoding for 1,024-point tiles, keep code selectors in
+  shared memory and use native CUDA warp reductions for Golomb planning.
+  Scan host FAST position ranges before upload and test host and device
+  equivalence, partial tiles and exception retries.
 - Plot HACC XYZ bitrate, PSNR and compression throughput, and report measured
   transfer volumes and target compliance in a 12-row comparison.
 - Measure HACC XYZ compression for XnYGZip, GPZ and HPZ, including ordered

@@ -1,5 +1,44 @@
 # HACC XYZ compression with XnYGZip, GPZ and HPZ
 
+## FAST XYZ follow-up, December 20, 2026
+
+**With 1,024-point tiles, HPZ FAST beat XnYGZip's compression ratio at every target and ran faster on the GPU at three of four targets.** At `1e-3` it reached 93% of XnYGZip's kernel throughput while achieving 51.52× compression versus 32.63×. FAST also finished sooner from host memory to host memory at all four targets.
+
+These are new measurements on the same RTX 5090 and full 280,953,867-point snapshot. Rates are medians of five runs after warm-up, in decimal GB/s. The GPU columns use the union of active CUDA kernel intervals. Both host-to-host columns include CPU work and transfers. [Raw samples and errors](results/hacc-xyz-fast.json) include the HIGH rerun.
+
+| Target | XnYGZip CR | FAST CR | XnYGZip GPU | FAST GPU | XnYGZip host-to-host | FAST host-to-host |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1e-2 | 302.42× | 358.01× | 946.4 | 969.9 | 17.22 | 21.95 |
+| 1e-3 | 32.63× | 51.52× | 771.7 | 720.3 | 13.31 | 19.54 |
+| 1e-4 | 8.34× | 11.07× | 278.4 | 455.9 | 8.60 | 14.24 |
+| 1e-5 | 4.52× | 5.26× | 253.0 | 424.0 | 6.22 | 9.36 |
+
+All three configurations passed every coordinate bound. FAST and HIGH had identical maximum errors and matched in PSNR to two decimal places. XnYGZip retained its PSNR advantage. For the smallest files, use HIGH. At `1e-3` it achieved 104.63× CR by grouping particles across the whole chunk. FAST groups only within tiles, which gives up some of that compression.
+
+### How much came from faster kernels?
+
+The new FAST encoder ranks Morton keys in shared memory and uses native warp reductions to choose Golomb codes. For host inputs, FAST also scans the ranges on up to 16 CPU threads, cutting uploads from 6.74 GB to 3.37 GB. XnYGZip already computes its bound on the CPU. With input already on the device, the new CUDA kernels were **1.48–1.80× faster** than the previous FAST kernels, including the GPU range scan in both versions.
+
+| Target | Host input, previous GPU GB/s | Host input, new GPU GB/s | Device input, previous GPU GB/s | Device input, new GPU GB/s |
+|---:|---:|---:|---:|---:|
+| 1e-2 | 415.2 | 969.9 | 419.5 | 621.8 |
+| 1e-3 | 335.2 | 720.3 | 336.3 | 504.0 |
+| 1e-4 | 199.4 | 455.9 | 199.7 | 359.4 |
+| 1e-5 | 190.1 | 424.0 | 190.0 | 337.7 |
+
+At each target, the complete FAST files matched byte for byte across input locations and revisions (`8d340ad` and `4a03ab5`). The [additional timing samples and file hashes](results/hacc-xyz-fast-checks.json) use the same tile, chunk and stream settings. For the device check, all three arrays were uploaded once before warm-up and passed through `Fields::on_device = true`. Each measured call still produced the compressed file in host memory.
+
+### Running the comparison
+
+Use `--pos-only --fast --tile 1024 -m rel -e 1e-3` with the HPZ CLI. The default mode remains HIGH. The following benchmark commands rerun the host-input comparison with XnYGZip, HPZ HIGH with token selection and HPZ FAST with Golomb coding. Both HPZ configurations use 33,554,432-point chunks, three streams and libdeflate CRC32. The [build requirements](#reproduction) are unchanged.
+
+```sh
+bash benchmarks/xyz/build.sh
+CUDA_VISIBLE_DEVICES=0 bash benchmarks/xyz/run.sh data/EXASKY-HACC-data-medium-size --fast
+```
+
+## Original HIGH comparison, December 17, 2026
+
 **HPZ produced the smallest files at all four targets. XnYGZip achieved the highest PSNR. GPZ ran the fastest GPU kernels.** When CPU work and transfers counted, HPZ led at the two tightest targets. XnYGZip led at `1e-2`. At `1e-3`, GPZ and XnYGZip were close enough that their five-run ranges overlapped.
 
 The benchmark used all **280,953,867 points** from SDRBench `EXASKY-HACC-data-medium-size`. The three float32 position arrays occupy 3,371,446,404 bytes, or 96 bits per point. Each target limits the error in each coordinate to that fraction of its original range.

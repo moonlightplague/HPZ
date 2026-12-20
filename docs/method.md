@@ -28,6 +28,13 @@ deltas and run counts.
   fuses quantization, sorting, position encoding, and planning for K-scheme
   velocity slices before stream compaction.
 
+For 1,024-point positions-only tiles, a CUDA block ranks four Morton keys
+per thread in six-bit radix passes. It writes the sorted keys directly to
+the shared array used to find runs. The block checks the initial cell
+against each coordinate bound. If any point needs a correction, HPZ retries
+the chunk with the general encoder, which tracks original rows and handles
+neighboring cells and lossless patches. Both paths use the same v1 layout.
+
 The **K scheme** uses Hilbert-key multisets when the complete composite key
 fits in 64 bits. Segments split at position run starts and at the boundaries of
 particle superblocks of up to 1,024 rows. Each superblock stores three residual

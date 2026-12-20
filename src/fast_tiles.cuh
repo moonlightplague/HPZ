@@ -4,6 +4,7 @@
 #include "quantization.cuh"
 
 #include <cub/block/block_exchange.cuh>
+#include <cub/block/block_radix_rank.cuh>
 #include <cub/block/block_radix_sort.cuh>
 
 #include <algorithm>
@@ -39,6 +40,7 @@ struct PositionTileScratch {
         typename WriteScan<superblock / Threads>::TempStorage word_scan;
     };
     uint32_t bits[2][codes_per_superblock];
+    uint8_t selectors[2][codes_per_superblock];
     uint32_t words[superblock * sizeof(Key) / sizeof(uint32_t)];
 };
 
@@ -117,11 +119,15 @@ __device__ void encode_tile_block(TileRuns<Key, Tile, HasVelocity, Threads> &til
             plan = choose_code<uint64_t>(value, active, lane < active);
         }
         if (lane == 0) {
-            (count ? count_codes : cell_codes)[group] = plan.code;
+            tile.position.selectors[count][group] = plan.code;
             tile.position.bits[count][group] = plan.bits;
         }
     }
     __syncthreads();
+    if (threadIdx.x < codes) {
+        cell_codes[lane] = tile.position.selectors[0][lane];
+        count_codes[lane] = tile.position.selectors[1][lane];
+    }
     if (warp < 2) {
         const uint32_t sum = warp_sum(lane < codes ? tile.position.bits[warp][lane] : 0);
         if (lane == 0)
@@ -139,7 +145,7 @@ __device__ void encode_tile_block(TileRuns<Key, Tile, HasVelocity, Threads> &til
     if (cells) {
         uint64_t symbols[tile_run_items]{};
         int selectors[tile_run_items];
-        const int code = code_index < codes ? cell_codes[code_index] : raw_code;
+        const int code = code_index < codes ? tile.position.selectors[0][code_index] : raw_code;
 #pragma unroll
         for (int j = 0; j < tile_run_items; ++j) {
             const bool active = offset + j < valid;
@@ -152,7 +158,7 @@ __device__ void encode_tile_block(TileRuns<Key, Tile, HasVelocity, Threads> &til
     if (counts) {
         uint32_t symbols[tile_run_items]{};
         int selectors[tile_run_items];
-        const int code = code_index < codes ? count_codes[code_index] : raw_code;
+        const int code = code_index < codes ? tile.position.selectors[1][code_index] : raw_code;
 #pragma unroll
         for (int j = 0; j < tile_run_items; ++j) {
             const bool active = offset + j < valid;
@@ -300,10 +306,104 @@ __global__ void compact_tiles(TileSlots input, const TileLayout *offsets, Packed
         output.counts[from.count_words + i] = input.counts[uint64_t(slot) * input.count_stride + i];
 }
 
+constexpr int xyz_threads = 256;
+constexpr int xyz_items = superblock / xyz_threads;
+constexpr int xyz_radix = 6;
+using XyzRank = cub::BlockRadixRankMatch<xyz_threads, xyz_radix, false>;
+
+struct XyzDigit {
+    int shift;
+    template<class Key>
+    __device__ uint32_t Digit(Key key) const {
+        return (key >> shift) & ((1u << xyz_radix) - 1);
+    }
+};
+
+template<class Key>
+__global__ void __launch_bounds__(xyz_threads, 3)
+encode_xyz(Channels<const float> input, uint32_t n, Extent grid, PositionParams pos,
+           TileSlots output, uint32_t *status) {
+    using Tile = TileRuns<Key, superblock, false, xyz_threads>;
+    __shared__ Tile tile;
+    __shared__ XyzRank::TempStorage rank;
+    const uint32_t begin = blockIdx.x * superblock;
+    const uint32_t valid = min(uint32_t(superblock), n - begin);
+    const uint32_t lane = threadIdx.x % warp_size;
+    const uint32_t warp = threadIdx.x / warp_size;
+    const uint32_t first = warp * warp_size * xyz_items + lane;
+    Key keys[xyz_items];
+    // Try the same first candidate as quantize_position. If any value needs
+    // repair or validation, the caller retries with the full row-tracking path.
+    bool ok = true;
+#pragma unroll
+    for (int j = 0; j < xyz_items; ++j) {
+        const uint32_t i = first + j * warp_size;
+        keys[j] = ~Key(0);
+        if (i < valid) {
+            uint32_t q[3];
+#pragma unroll
+            for (int a = 0; a < 3; ++a) {
+                const float v = input.data[a][begin + i];
+                const float scaled = __fmul_rn(v - pos.lo[a], pos.inv[a]);
+                const uint32_t c = __float2uint_rd(fminf(fmaxf(scaled, 0.0f), float(pos.cmax[a])));
+                const float r = reconstruct_position(c, pos, a);
+                ok &= within_float_bound(v, r, pos.bound[a]);
+                ok &= v >= pos.lo[a] && v <= grid.hi[a];
+                q[a] = c;
+            }
+            if constexpr (sizeof(Key) == 4)
+                keys[j] = morton32(q[0], q[1], q[2]);
+            else
+                keys[j] = morton(q[0], q[1], q[2]);
+        }
+    }
+    if (__syncthreads_or(!ok)) {
+        if (threadIdx.x == 0)
+            atomicOr(status, needs_exceptions);
+        return;
+    }
+
+    // Rank warp-striped keys a digit at a time, least significant first.
+    // The all-ones sentinel stays behind every real key, including ties.
+    for (int bit = 0; bit < pos.bits; bit += xyz_radix) {
+        int ranks[xyz_items];
+        XyzRank(rank).RankKeys(keys, ranks, XyzDigit{bit});
+#pragma unroll
+        for (int j = 0; j < xyz_items; ++j)
+            tile.cells[ranks[j]] = keys[j];
+        __syncthreads();
+        if (bit + xyz_radix >= pos.bits)
+            break;
+#pragma unroll
+        for (int j = 0; j < xyz_items; ++j)
+            keys[j] = tile.cells[first + j * warp_size];
+        __syncthreads();
+    }
+    const uint32_t runs = tile_run_starts(tile, valid, 0);
+    encode_tile_block(tile, 0, runs, blockIdx.x, output, 0);
+}
+
+// The common quantizer only needs float arithmetic when both the span
+// and reciprocal fit in float. Keep the general path for extreme grids.
+inline bool regular_grid(const PositionParams &pos, const Extent &grid) {
+    for (int a = 0; a < 3; ++a)
+        if (!std::isfinite(grid.hi[a] - pos.lo[a]) || !std::isfinite(pos.inv[a]))
+            return false;
+    return true;
+}
+
 template<class Key, int Tile, bool TrackRows, bool HasVelocity>
 void run_tiles(Channels<const float> input, const Chunk &chunk, Extent grid, TileSlots output,
                Key *keys, uint32_t *rows, uint8_t *masks, uint32_t *status, VelocityPlans plan) {
     using Sort = TileSort<Key, Tile, TrackRows, HasVelocity>;
+    if constexpr (Tile == superblock && !HasVelocity && !TrackRows) {
+        if (regular_grid(chunk.position, grid)) {
+            encode_xyz<Key><<<superblocks(chunk.n), xyz_threads, 0, cuda_stream()>>>(
+                input, chunk.n, grid, chunk.position, output, status);
+            cuda_check(cudaGetLastError());
+            return;
+        }
+    }
     constexpr int shared = sizeof(typename Sort::Scratch);
     const uint32_t tiles = (chunk.n + Tile - 1) / Tile;
     if constexpr (shared > 48 * 1024) {
