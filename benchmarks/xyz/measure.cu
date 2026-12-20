@@ -1,4 +1,4 @@
-// Full HACC medium XYZ benchmark. Only the compression calls are timed.
+// Full-snapshot XYZ compression, including input preparation and host transfers.
 #include "hpz/hpz.hpp"
 #include "cudaWarpCompress.cuh"
 #include "check.cuh"  // Generated from the upstream XnYGZip verifier by build.sh.
@@ -7,16 +7,23 @@
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 
 namespace {
-constexpr size_t n = 280953867;
-constexpr size_t axis_bytes = n * sizeof(float);
-constexpr int blocks = (n + 1023) / 1024;
+// One complete snapshot per process.
+size_t n, axis_bytes;
+int blocks;
+using View = std::array<const float *, 3>;
 using Columns = std::array<std::vector<float>, 3>;
 using Triple = std::array<double, 3>;
 struct Errors {
     Triple sse{}, maximum{};
+    void add(int axis, float original, float decoded, double postscale) {
+        const double error = double(original) - float(double(decoded) * postscale);
+        sse[axis] += error * error;
+        maximum[axis] = std::max(maximum[axis], std::abs(error));
+    }
     void merge(const Errors &other) {
         for (int a = 0; a < 3; ++a) {
             sse[a] += other.sse[a];
@@ -30,26 +37,53 @@ __global__ void xyz_end() {}
 
 // Both single-bound codecs use this adapter. Scaling by powers of two is
 // exact on HACC. Include this pass in every wall-clock measurement.
-double prepare(const Columns &input, Columns &scaled) {
+double span(const std::vector<float> &values) {
     float lo = FLT_MAX, hi = -FLT_MAX;
 #pragma omp parallel for reduction(min:lo) reduction(max:hi)
     for (size_t i = 0; i < n; ++i) {
-        lo = std::min(lo, scaled[0][i]);
-        hi = std::max(hi, scaled[0][i]);
+        lo = std::min(lo, values[i]);
+        hi = std::max(hi, values[i]);
+    }
+    return double(hi) - lo;
+}
+
+double prepare(const Columns &input, Columns &scaled, const Triple &ranges, Triple &post) {
+    // HM1 spans agree to float precision. Use the tightest without rescaling.
+    if (float(ranges[0]) == float(ranges[1]) && float(ranges[0]) == float(ranges[2]))
+        return std::min({span(input[0]), span(input[1]), span(input[2])});
+
+    if (ranges[1] != ranges[0] * 4 || ranges[2] != ranges[0] * 4) {
+        // EXAALT has three different spans. Measure them on every call.
+        const double x = span(input[0]);
+        for (int a : {1, 2}) {
+            post[a] = span(input[a]) / x;
+#pragma omp parallel for
+            for (size_t i = 0; i < n; ++i)
+                scaled[a][i] = float(input[a][i] / post[a]);
+        }
+        return x;
+    }
+    // HACC has the exact ratio 1:4:4. Preserve the original fused pass.
+    post = {1, 4, 4};
+    float lo = FLT_MAX, hi = -FLT_MAX;
+#pragma omp parallel for reduction(min:lo) reduction(max:hi)
+    for (size_t i = 0; i < n; ++i) {
+        lo = std::min(lo, input[0][i]);
+        hi = std::max(hi, input[0][i]);
         scaled[1][i] = input[1][i] * .25f;
         scaled[2][i] = input[2][i] * .25f;
     }
     return double(hi) - lo;
 }
 
-std::vector<uint8_t> gpz_encode(const Columns &p, float eps, int segment) {
+std::vector<uint8_t> gpz_encode(const View &p, float eps, int segment) {
     CudaWarpCompress encoder(CudaConfig(segment, false, 3, n, "abs", eps, eps, 32));
     float *data;
     unsigned char *scratch;
     XNYG_CHECK(cudaMalloc(&data, 3 * axis_bytes));
     XNYG_CHECK(cudaMalloc(&scratch, 4 * axis_bytes));
     for (int a = 0; a < 3; ++a)
-        XNYG_CHECK(cudaMemcpy(data + a * n, p[a].data(), axis_bytes, cudaMemcpyHostToDevice));
+        XNYG_CHECK(cudaMemcpy(data + a * n, p[a], axis_bytes, cudaMemcpyHostToDevice));
     uint64_t size = 0;
     encoder.compress(data, scratch, &size, "none");
     if (encoder.getConfig().seg_size != segment || !size || size > 3 * axis_bytes)
@@ -61,7 +95,8 @@ std::vector<uint8_t> gpz_encode(const Columns &p, float eps, int segment) {
     return file;
 }
 
-Errors gpz_errors(const Columns &p, const std::vector<uint8_t> &file, float eps, int segment) {
+Errors gpz_errors(const Columns &input, const Triple &post, const View &p,
+                  const std::vector<uint8_t> &file, float eps, int segment) {
     unsigned char *encoded;
     float *output;
     XNYG_CHECK(cudaMalloc(&encoded, file.size()));
@@ -83,7 +118,7 @@ Errors gpz_errors(const Columns &p, const std::vector<uint8_t> &file, float eps,
         float low[3];
         uint32_t span[3];
         for (int a = 0; a < 3; ++a) {
-            auto first = p[a].begin() + start;
+            auto first = p[a] + start;
             auto [lo, hi] = std::minmax_element(first, first + count);
             low[a] = *lo;
             span[a] = uint32_t(std::ceil((*hi - *lo) / (2 * segment * eps))) + 1;
@@ -103,11 +138,8 @@ Errors gpz_errors(const Columns &p, const std::vector<uint8_t> &file, float eps,
         for (int i = 0; i < count; ++i) {
             int rank = keys[i] & 1023;
             size_t source = start + (rank % 32) * 32 + rank / 32;
-            for (int a = 0; a < 3; ++a) {
-                double error = double(p[a][source]) - decoded[a * n + start + i];
-                partial[b].sse[a] += error * error;
-                partial[b].maximum[a] = std::max(partial[b].maximum[a], std::abs(error));
-            }
+            for (int a = 0; a < 3; ++a)
+                partial[b].add(a, input[a][source], decoded[a * n + start + i], post[a]);
         }
     }
     Errors total;
@@ -115,7 +147,7 @@ Errors gpz_errors(const Columns &p, const std::vector<uint8_t> &file, float eps,
     return total;
 }
 
-Errors xny_errors(const Columns &p, const xnyg::Compressed &c) {
+Errors xny_errors(const Columns &input, const Triple &post, const View &p, const xnyg::Compressed &c) {
     std::vector<float> out(3 * n);
     std::vector<uint8_t> kind(n);
     std::vector<int32_t> q(3 * n);
@@ -125,23 +157,24 @@ Errors xny_errors(const Columns &p, const xnyg::Compressed &c) {
     if (offset.back() != c.payload.size()) throw std::runtime_error("Invalid XnYGZip sizes");
     std::vector<uint32_t> words((c.payload.size() + 3) / 4 + 4);
     std::memcpy(words.data(), c.payload.data(), c.payload.size());
-    std::vector<ChunkResult> partial(blocks);
-#pragma omp parallel for
+    std::vector<Errors> partial(blocks);
+    int invalid = 0;
+#pragma omp parallel for reduction(+:invalid)
     for (int b = 0; b < blocks; ++b) {
         const size_t start = b * xnyg::NB;
-        partial[b] = check_chunk(p[0].data(), p[1].data(), p[2].data(), start,
-                                 std::min<size_t>(xnyg::NB, n - start), out.data(), out.data() + n,
-                                 out.data() + 2*n, kind.data(), q.data(), words.data(), offset[b] * 8,
-                                 c.fh.qs, c.fh.ds, c.fh.eps);
+        float matched[xnyg::NB][3];
+        const auto r = check_chunk(p[0], p[1], p[2], start,
+                                   std::min<size_t>(xnyg::NB, n - start), out.data(), out.data() + n,
+                                   out.data() + 2*n, kind.data(), q.data(), words.data(), offset[b] * 8,
+                                   c.fh.qs, c.fh.ds, c.fh.eps, matched);
+        invalid += (r.mismatches || r.violations);
+        for (size_t i = 0; i < std::min<size_t>(xnyg::NB, n - start); ++i)
+            for (int a = 0; a < 3; ++a)
+                partial[b].add(a, input[a][start + i], matched[i][a], post[a]);
     }
+    if (invalid) throw std::runtime_error("XnYGZip verification failed");
     Errors total;
-    for (const auto &r : partial) {
-        if (r.mismatches || r.violations) throw std::runtime_error("XnYGZip verification failed");
-        for (int a = 0; a < 3; ++a) {
-            total.sse[a] += r.axis_sse[a];
-            total.maximum[a] = std::max(total.maximum[a], r.maximum[a]);
-        }
-    }
+    for (const auto &e : partial) total.merge(e);
     return total;
 }
 
@@ -170,6 +203,8 @@ void run(const std::string &codec, const Columns &input, Columns &scaled, const 
     uint64_t bytes = 0;
     Errors errors;
     float eps = 0;
+    Triple post{1, 1, 1};
+    View p{input[0].data(), input[1].data(), input[2].data()};
     for (int rep = -1; rep < 5; ++rep) {
         std::vector<uint8_t> file;
         xnyg::Compressed compressed;
@@ -183,14 +218,22 @@ void run(const std::string &codec, const Columns &input, Columns &scaled, const 
         if (hp) {
             file = hpz::compress(fields, options);
         } else {
-            const double requested = target * prepare(input, scaled);
+            const double requested = target * prepare(input, scaled, ranges, post);
             eps = float(requested);
             if (gp && eps > requested) eps = std::nextafter(eps, 0.f);
-            manifest = "{\n  \"position\": \"" + codec + "\",\n  \"xyz_postscale\": [\n    1,\n    4,\n    4\n  ]\n}\n";
+            if (post[1] != 1 || post[2] != 1) {
+                p[1] = scaled[1].data();
+                p[2] = scaled[2].data();
+                std::ostringstream meta;
+                meta << std::setprecision(17) << "{\n  \"position\": \"" << codec
+                     << "\",\n  \"xyz_postscale\": [\n    1,\n    " << post[1]
+                     << ",\n    " << post[2] << "\n  ]\n}\n";
+                manifest = meta.str();
+            }
             if (gp) {
-                file = gpz_encode(scaled, eps, segment);
+                file = gpz_encode(p, eps, segment);
             } else {
-                compressed = xnyg::compress(scaled[0].data(), scaled[1].data(), scaled[2].data(),
+                compressed = xnyg::compress(p[0], p[1], p[2],
                                              n, eps, xnyg::Config{}, false, blocks);
                 sizes.assign(compressed.sizes.begin(), compressed.sizes.end());
             }
@@ -219,16 +262,16 @@ void run(const std::string &codec, const Columns &input, Columns &scaled, const 
         } else {
             if (!gp && !std::equal(sizes.begin(), sizes.end(), compressed.sizes.begin()))
                 throw std::runtime_error("XnYGZip size table overflow");
-            errors = gp ? gpz_errors(scaled, file, eps, segment) : xny_errors(scaled, compressed);
-            for (int a : {1, 2}) {
-                errors.sse[a] *= 16;
-                errors.maximum[a] *= 4;
-            }
+            errors = gp ? gpz_errors(input, post, p, file, eps, segment)
+                        : xny_errors(input, post, p, compressed);
         }
     }
     std::cout << std::setprecision(17) << "{\"codec\":\"" << codec << "\",\"target\":" << target
               << ",\"bytes\":" << bytes << ",\"points\":" << n;
-    if (!hp) std::cout << ",\"epsilon\":" << eps;
+    if (!hp) {
+        std::cout << ",\"epsilon\":" << eps << ",\"postscale\":";
+        print_array(post);
+    }
     if (gp) std::cout << ",\"segment\":" << segment;
     if (!profile) {
         std::cout << ",\"wall_ms\":"; print_array(wall);
@@ -246,6 +289,11 @@ int main(int argc, char **argv) try {
     const std::string codec = argv[2];
     if (codec != "XnYGZip" && codec != "GPZ" && codec != "HPZ" && codec != "HPZ-FAST")
         throw std::runtime_error("Unknown codec");
+    axis_bytes = std::filesystem::file_size(std::filesystem::path(argv[1]) / "xx.f32");
+    n = axis_bytes / sizeof(float);
+    if (!n || axis_bytes % sizeof(float) || n > INT_MAX)
+        throw std::runtime_error("Invalid float32 column length");
+    blocks = (n + 1023) / 1024;
     Columns input, scaled;
     Triple ranges;
     const char *files[]{"xx.f32", "yy.f32", "zz.f32"};
@@ -254,16 +302,16 @@ int main(int argc, char **argv) try {
         input[a].resize(n);
         if (std::filesystem::file_size(path) != axis_bytes ||
             !std::ifstream(path, std::ios::binary).read(reinterpret_cast<char *>(input[a].data()), axis_bytes))
-            throw std::runtime_error("Expected HACC medium XYZ");
-        auto [lo, hi] = std::minmax_element(input[a].begin(), input[a].end());
-        ranges[a] = double(*hi) - *lo;
+            throw std::runtime_error("Expected equally sized float32 XYZ columns");
+        ranges[a] = span(input[a]);
+        if (!std::isfinite(ranges[a]) || ranges[a] <= 0)
+            throw std::runtime_error("Expected finite positive coordinate spans");
     }
-    if (ranges[1] != ranges[0] * 4 || ranges[2] != ranges[0] * 4)
-        throw std::runtime_error("Unexpected HACC axis ranges");
-    if (codec != "HPZ" && codec != "HPZ-FAST") {
-        scaled[0] = std::move(input[0]);
-        scaled[1].resize(n);
-        scaled[2].resize(n);
+    if (codec == "XnYGZip" || codec == "GPZ") {
+        if (float(ranges[0]) != float(ranges[1]) || float(ranges[0]) != float(ranges[2])) {
+            scaled[1].resize(n);
+            scaled[2].resize(n);
+        }
     }
     const int segments[]{2, 2, 32, 64};
     const double targets[]{1e-2, 1e-3, 1e-4, 1e-5};

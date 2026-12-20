@@ -1,5 +1,8 @@
 # HACC XYZ compression with XnYGZip, GPZ and HPZ
 
+The [three-dataset XYZ benchmark](xyz-suite.md) compares HPZ FAST, XnYGZip and
+GPZ on HACC, HyperMillennium HM1 and EXAALT.
+
 ## FAST XYZ follow-up, December 20, 2026
 
 **With 1,024-point tiles, HPZ FAST beat XnYGZip's compression ratio at every target and ran faster on the GPU at three of four targets.** At `1e-3` it reached 93% of XnYGZip's kernel throughput while achieving 51.52× compression versus 32.63×. FAST also finished sooner from host memory to host memory at all four targets.

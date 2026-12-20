@@ -1,8 +1,9 @@
 # HPZ phase-two validation
 
-The [HACC XYZ comparison](hacc-xyz-comparison.md) plots bitrate against PSNR
-and compares GPU and total in-memory compression throughput for XnYGZip, GPZ
-and HPZ.
+The [three-dataset XYZ benchmark](xyz-suite.md) compares HPZ FAST, XnYGZip and
+GPZ on full HACC, HyperMillennium HM1 and EXAALT snapshots. It includes
+bitrate–PSNR, GPU throughput and host-to-host throughput plots. The earlier
+[HACC XYZ comparison](hacc-xyz-comparison.md) also covers HPZ HIGH.
 
 Token mode raised the HIGH compression ratio on the full SDRBench HACC medium
 snapshot from **16.5273× to 17.2115×** at per-field relative bound `1e-3`. That

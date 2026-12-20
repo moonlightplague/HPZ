@@ -9,22 +9,35 @@ cmake -S . -B "$out" -DCMAKE_CUDA_COMPILER="$nvcc" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_CUDA_ARCHITECTURES=120
 cmake --build "$out" -j4 --target hpz
 
-# Reuse the upstream chunk verifier with extra per-axis reductions, before
+# Reuse the upstream chunk verifier with original-order reconstruction, before
 # the verifier's own main. Keep its lattice and exception checks intact.
 python3 - "$xny/bench/verify.cu" "$out/check.cuh" <<'PY'
 from pathlib import Path
 import sys
 source, main, _ = Path(sys.argv[1]).read_text().partition("int main(")
-if not main or source.count("s += d * d;") != 1 or source.count("double sse") != 1:
-    raise SystemExit("Expected XnYGZip verifier at 80fe1ac")
-source = source.replace("double sse", "double axis_sse[3]{}, maximum[3]{}, sse")
-source = source.replace("s += d * d;", """s += d * d;
-    r.axis_sse[a] += d * d;
-    r.maximum[a] = std::max(r.maximum[a], std::abs(d));""")
+# The verifier already matches lossless and exception rows exactly. Seed the
+# output with these and replace only reconstructed lattice coordinates.
+edits = {
+    "float qs, float ds, double eps) {": "float qs, float ds, double eps, float (*matched)[3]) {",
+    "ChunkResult r;": """ChunkResult r;
+    for (int l = 0; l < nv; ++l) {
+        matched[l][0] = X[b0 + l]; matched[l][1] = Y[b0 + l]; matched[l][2] = Z[b0 + l];
+    }""",
+    "s += d * d;": "s += d * d; matched[l][a] = std::fma((float)q[a], ds, og[a]);",
+}
+for old, new in edits.items():
+    if not main or source.count(old) != 1:
+        raise SystemExit("Expected XnYGZip verifier at 80fe1ac")
+    source = source.replace(old, new)
 Path(sys.argv[2]).write_text(source)
 PY
 
-for unit in cudaWarpCompress utils CudaTimer; do
+# Correct the 3-D decoder's prefix-sum bounds in a build-local copy.
+patch --batch --fuzz=0 -o "$out/cudaWarpCompress.cu" "$gpz/src/cudaWarpCompress.cu" \
+    < benchmarks/xyz/gpz-decoder.patch
+"$nvcc" -O3 -std=c++17 -arch=sm_120 --maxrregcount=168 -I"$gpz/include" \
+    -c "$out/cudaWarpCompress.cu" -o "$out/cudaWarpCompress.o"
+for unit in utils CudaTimer; do
     "$nvcc" -O3 -std=c++17 -arch=sm_120 --maxrregcount=168 -I"$gpz/include" \
         -c "$gpz/src/$unit.cu" -o "$out/$unit.o"
 done
