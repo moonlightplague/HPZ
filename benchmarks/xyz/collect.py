@@ -1,5 +1,6 @@
 """Combine HACC XYZ quality data and unprofiled times with Nsight kernels."""
 
+import argparse
 import json
 import math
 from pathlib import Path
@@ -82,9 +83,14 @@ def collect(codec):
 
 
 if __name__ == "__main__":
-    results = [row for codec in CODECS for row in collect(codec)]
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--fast", action="store_true", help="compare HPZ HIGH and FAST with XnYGZip")
+    args = parser.parse_args()
+    codecs = ("XnYGZip", "HPZ", "HPZ-FAST") if args.fast else CODECS
+    destination = RESULT.with_name("hacc-xyz-fast.json") if args.fast else RESULT
+    results = [row for codec in codecs for row in collect(codec)]
     results.sort(key=lambda row: -row["target"])
-    RESULT.write_text(json.dumps(results, indent=2, allow_nan=False) + "\n")
+    destination.write_text(json.dumps(results, indent=2, allow_nan=False) + "\n")
     for row in results:
         print(f'| {row["target"]:.0e} | {row["codec"]} | {row["bytes"]:,} | {row["ratio"]:,.2f} '
               f'| {row["bits_per_point"]:.4f} | {row["psnr_db"]:.2f} | {row["gpu_gb_s"]:.1f} '

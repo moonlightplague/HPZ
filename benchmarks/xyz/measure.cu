@@ -155,10 +155,15 @@ void print_array(const Values &values) {
 
 void run(const std::string &codec, const Columns &input, Columns &scaled, const Triple &ranges,
          double target, int segment, bool profile) {
-    const bool hp = codec == "HPZ", gp = codec == "GPZ";
+    const bool fast = codec == "HPZ-FAST", hp = codec == "HPZ" || fast, gp = codec == "GPZ";
     hpz::Options options;
     options.positions_only = true;
-    options.entropy = hpz::Entropy::Token;
+    if (fast) {
+        options.mode = hpz::Mode::Fast;
+        options.tile = 1024;
+    } else {
+        options.entropy = hpz::Entropy::Token;
+    }
     options.eps_pos = target;
     const hpz::Fields fields{input[0].data(), input[1].data(), input[2].data(), nullptr, nullptr, nullptr, n};
     std::vector<double> wall;
@@ -237,9 +242,9 @@ void run(const std::string &codec, const Columns &input, Columns &scaled, const 
 
 int main(int argc, char **argv) try {
     if (argc != 3 && (argc != 4 || std::string(argv[3]) != "--profile"))
-        throw std::runtime_error("Usage: measure DATASET XnYGZip|GPZ|HPZ [--profile]");
+        throw std::runtime_error("Usage: measure DATASET XnYGZip|GPZ|HPZ|HPZ-FAST [--profile]");
     const std::string codec = argv[2];
-    if (codec != "XnYGZip" && codec != "GPZ" && codec != "HPZ")
+    if (codec != "XnYGZip" && codec != "GPZ" && codec != "HPZ" && codec != "HPZ-FAST")
         throw std::runtime_error("Unknown codec");
     Columns input, scaled;
     Triple ranges;
@@ -255,7 +260,7 @@ int main(int argc, char **argv) try {
     }
     if (ranges[1] != ranges[0] * 4 || ranges[2] != ranges[0] * 4)
         throw std::runtime_error("Unexpected HACC axis ranges");
-    if (codec != "HPZ") {
+    if (codec != "HPZ" && codec != "HPZ-FAST") {
         scaled[0] = std::move(input[0]);
         scaled[1].resize(n);
         scaled[2].resize(n);
