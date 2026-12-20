@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Publish full-snapshot XYZ results and plots for HPZ FAST, XnYGZip and GPZ.
+  Correct the bounds of GPZ's 3-D decoder in the benchmark build.
 - Extend the XYZ runner to HACC, HM1 and EXAALT, export HM1 positions without
   IDs or velocities and check decoded coordinates after inverse scaling.
 - Compare optimized FAST XYZ with HIGH and XnYGZip on the full HACC medium

@@ -1,0 +1,10 @@
+--- a/src/cudaWarpCompress.cu
++++ b/src/cudaWarpCompress.cu
+@@ -930,6 +930,6 @@
+         if (tid == 0) {
+             b_buff_block_id[0] = outlier;
+-            for (int32_t i = 1; i <= unique_num; ++i) {
++            for (int32_t i = 1; i < unique_num; ++i) {
+                 b_buff_block_id[i] = b_buff_block_id[i] + b_buff_block_id[i - 1];
+             }
+             for (int32_t i = 1; i < unique_num; ++i) {

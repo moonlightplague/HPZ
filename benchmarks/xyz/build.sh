@@ -32,7 +32,12 @@ for old, new in edits.items():
 Path(sys.argv[2]).write_text(source)
 PY
 
-for unit in cudaWarpCompress utils CudaTimer; do
+# Correct the 3-D decoder's prefix-sum bounds in a build-local copy.
+patch --batch --fuzz=0 -o "$out/cudaWarpCompress.cu" "$gpz/src/cudaWarpCompress.cu" \
+    < benchmarks/xyz/gpz-decoder.patch
+"$nvcc" -O3 -std=c++17 -arch=sm_120 --maxrregcount=168 -I"$gpz/include" \
+    -c "$out/cudaWarpCompress.cu" -o "$out/cudaWarpCompress.o"
+for unit in utils CudaTimer; do
     "$nvcc" -O3 -std=c++17 -arch=sm_120 --maxrregcount=168 -I"$gpz/include" \
         -c "$gpz/src/$unit.cu" -o "$out/$unit.o"
 done
