@@ -23,10 +23,10 @@ Morton code alone. Sorting groups particles by cell and orders their
 velocities within the cell. HPZ run-length encodes the positions as cell
 deltas and run counts.
 
-- **HIGH** is the default and radix-sorts all particles in each chunk.
-- **FAST** sorts tiles independently within each chunk. The FAST tile kernel
-  fuses quantization, sorting, position encoding, and planning for K-scheme
-  velocity slices before stream compaction.
+- **FAST**, the default, sorts tiles independently within each chunk. The
+  FAST tile kernel fuses quantization, sorting, position encoding, and planning
+  for K-scheme velocity slices before stream compaction.
+- **HIGH** radix-sorts all particles in each chunk.
 
 For 1,024-point positions-only tiles, a CUDA block ranks four Morton keys
 per thread in six-bit radix passes. It writes the sorted keys directly to

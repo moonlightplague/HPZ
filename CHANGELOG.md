@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Default to FAST compression and add `--high` to select HIGH in the CLI.
 - Publish full-snapshot XYZ results and plots for HPZ FAST, XnYGZip and GPZ.
   Correct the bounds of GPZ's 3-D decoder in the benchmark build.
 - Extend the XYZ runner to HACC, HM1 and EXAALT, export HM1 positions without

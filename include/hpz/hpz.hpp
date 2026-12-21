@@ -17,7 +17,7 @@ struct Options {
     EbMode eb_mode = EbMode::Rel;
     double eps_pos = 1e-3;
     double eps_vel = 1e-3;
-    Mode mode = Mode::High;
+    Mode mode = Mode::Fast;
     uint32_t chunk = 1u << 25;
     uint32_t tile = 4096;
     bool positions_only = false;
@@ -38,6 +38,7 @@ struct Fields {
 // Compression accepts finite positions and, unless positions_only is set,
 // finite velocities. Values that cannot meet the bound are stored losslessly.
 // FAST sorts each tile separately and accepts 1024, 2048, or 4096 rows per tile.
+// Select Mode::High to sort each chunk as a whole.
 std::vector<uint8_t> compress(const Fields &fields, const Options &options);
 
 struct FileInfo {

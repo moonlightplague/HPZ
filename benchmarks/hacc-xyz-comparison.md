@@ -33,7 +33,12 @@ At each target, the complete FAST files matched byte for byte across input locat
 
 ### Running the comparison
 
-Use `--pos-only --fast --tile 1024 -m rel -e 1e-3` with the HPZ CLI. The default mode remains HIGH. The following benchmark commands rerun the host-input comparison with XnYGZip, HPZ HIGH with token selection and HPZ FAST with Golomb coding. Both HPZ configurations use 33,554,432-point chunks, three streams and libdeflate CRC32. The [build requirements](#reproduction) are unchanged.
+Use `--pos-only --tile 1024 --entropy golomb -m rel -e 1e-3` for FAST or
+`--pos-only --high --entropy token -m rel -e 1e-3` for HIGH with the HPZ CLI.
+The following benchmark commands rerun the host-input comparison with XnYGZip,
+HPZ HIGH with token selection and HPZ FAST with Golomb coding. Both HPZ
+configurations use 33,554,432-point chunks, three streams and libdeflate CRC32.
+See the [build requirements](#reproduction).
 
 ```sh
 bash benchmarks/xyz/build.sh

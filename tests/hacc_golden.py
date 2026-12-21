@@ -94,7 +94,8 @@ def check_golden(binary, source, device, six_fields):
             for count, mode, bound, expected_chunk, expected_streams in suite:
                 subprocess.run([
                     str(binary), "-x", "-i", str(work / str(count)), "-o", str(output),
-                    *options, "-m", mode, "-e", bound, "--device", str(device),
+                    *options, "--high", "--entropy", "golomb", "-m", mode, "-e", bound,
+                    "--device", str(device),
                 ], check=True, stdout=subprocess.DEVNULL)
                 encoded = output.read_bytes()
                 total, chunks = struct.unpack_from("<QI", encoded, 8)

@@ -191,11 +191,10 @@ void run(const std::string &codec, const Columns &input, Columns &scaled, const 
     const bool fast = codec == "HPZ-FAST", hp = codec == "HPZ" || fast, gp = codec == "GPZ";
     hpz::Options options;
     options.positions_only = true;
+    options.mode = fast ? hpz::Mode::Fast : hpz::Mode::High;
+    options.entropy = fast ? hpz::Entropy::Golomb : hpz::Entropy::Token;
     if (fast) {
-        options.mode = hpz::Mode::Fast;
         options.tile = 1024;
-    } else {
-        options.entropy = hpz::Entropy::Token;
     }
     options.eps_pos = target;
     const hpz::Fields fields{input[0].data(), input[1].data(), input[2].data(), nullptr, nullptr, nullptr, n};
