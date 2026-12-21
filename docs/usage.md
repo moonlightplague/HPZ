@@ -21,21 +21,24 @@ build/hpz -x -i path/to/hacc-positions -o positions.hpz --pos-only -m abs -e 0.2
 build/hpz -d -i positions.hpz -o decoded-positions
 ```
 
-## FAST mode
+## Compression modes
 
-Use `--fast` for throughput-oriented compression. The default tile size is 4096
-particles. Use `--tile 1024`, `--tile 2048`, or `--tile 4096` to adjust it.
-FAST decoding and `-v` verification use the stored tile order.
+FAST is the default compression mode. The CLI also accepts `--fast` to select
+it explicitly. The default tile size is 4096 particles. Use `--tile 1024`,
+`--tile 2048`, or `--tile 4096` to adjust it. FAST decoding and `-v` verification
+use the stored tile order.
 
-For positions-only throughput, use `--pos-only --fast --tile 1024` or set
-`Options::positions_only = true`, `mode = hpz::Mode::Fast` and `tile = 1024`.
+For positions-only throughput, use `--pos-only --tile 1024` or set
+`Options::positions_only = true` and `tile = 1024`.
 This selects the specialized CUDA encoder. With host input, positions-only
 FAST measures ranges on the CPU with up to 16 threads and uploads the
-positions once. Device input keeps the range scan on the GPU. HIGH still
-gives smaller files on [HACC XYZ](../benchmarks/hacc-xyz-comparison.md).
+positions once. Device input keeps the range scan on the GPU.
+
+Use `--high` or set `Options::mode = hpz::Mode::High` to sort each chunk as a
+whole. This gives smaller files on [HACC XYZ](../benchmarks/hacc-xyz-comparison.md).
 
 ```sh
-build/hpz -x -i path/to/hacc-positions -o fast.hpz --pos-only --fast --tile 1024 -m rel -e 1e-3
+build/hpz -x -i path/to/hacc-positions -o fast.hpz --pos-only --tile 1024 -m rel -e 1e-3
 build/hpz -d -i fast.hpz -o decoded-fast -v path/to/hacc-positions
 ```
 

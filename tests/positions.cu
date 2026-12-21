@@ -178,6 +178,8 @@ void positions_roundtrip(hpz::EbMode mode, double eps, bool on_device) {
         fields = {dx.get(), dy.get(), dz.get(), nullptr, nullptr, nullptr, n, true};
     }
     auto options = position_options();
+    options.mode = hpz::Mode::High;
+    options.entropy = hpz::Entropy::Golomb;
     options.eb_mode = mode;
     options.eps_pos = eps;
     const auto file = hpz::compress(fields, options);
@@ -276,10 +278,9 @@ void six_field_roundtrip(float scale, double position_bound, bool lorenzo, bool 
         encoder_input = {fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], n, true};
     }
     hpz::Options options;
-    if (tile) {
-        options.mode = hpz::Mode::Fast;
+    options.mode = tile ? hpz::Mode::Fast : hpz::Mode::High;
+    if (tile)
         options.tile = tile;
-    }
     options.eb_mode = hpz::EbMode::Abs;
     options.eps_pos = position_bound;
     options.eps_vel = 0.25;
@@ -447,7 +448,6 @@ void fast_positions() {
     }
     const hpz::Fields input{x.data(), y.data(), z.data(), nullptr, nullptr, nullptr, n};
     auto options = position_options();
-    options.mode = hpz::Mode::Fast;
     options.eb_mode = hpz::EbMode::Abs;
 
     std::vector<float> ox(n), oy(n), oz(n);

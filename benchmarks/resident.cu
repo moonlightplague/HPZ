@@ -60,11 +60,15 @@ hpz::Options parse_mode(char **argv) {
     options.eps_pos = options.eps_vel = std::stod(argv[5]);
     if (mode == "fast")
         options.mode = hpz::Mode::Fast;
-    else if (mode != "high")
+    else if (mode == "high")
+        options.mode = hpz::Mode::High;
+    else
         throw std::invalid_argument("Unknown compression mode");
     if (entropy == "token")
         options.entropy = hpz::Entropy::Token;
-    else if (entropy != "golomb")
+    else if (entropy == "golomb")
+        options.entropy = hpz::Entropy::Golomb;
+    else
         throw std::invalid_argument("Unknown entropy mode");
     return options;
 }

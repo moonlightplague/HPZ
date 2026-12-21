@@ -209,7 +209,7 @@ bin.
 
 ```sh
 c++ -O3 -std=c++17 -fopenmp benchmarks/halo_catalog.cpp -o halo_catalog
-build/hpz -x -i HM1 -o hm1.hpz -m rel -e 1e-4 --entropy token
+build/hpz -x -i HM1 -o hm1.hpz --high -m rel -e 1e-4 --entropy token
 build/hpz -d -i hm1.hpz -o hm1-decoded -v HM1
 for snapshot in HM1 hm1-decoded; do
   OMP_NUM_THREADS=12 ./halo_catalog "$snapshot" "$snapshot-masses.txt" \
