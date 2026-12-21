@@ -25,7 +25,7 @@ struct Options {
     bool store_order = false;
     int device = 0;
     int streams = 3;
-    Entropy entropy = Entropy::Golomb;
+    Entropy entropy = Entropy::Token;
 };
 
 struct Fields {
