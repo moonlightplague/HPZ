@@ -138,10 +138,12 @@ __global__ void write_token_slices(TokenInput<Values> input, const TokenCode *bo
         payload[start + i] = words[i];
 }
 
+// A finite budget is the planned Golomb size of a stream that has not been written yet.
 template<int Tables, class Values>
-void try_token_stream(Stream &stream, TokenInput<Values> input) {
+void try_token_stream(Stream &stream, TokenInput<Values> input, uint64_t budget = UINT64_MAX) {
     constexpr int bins = Tables * token_symbols;
-    const uint64_t golomb_bytes = stream.codes.size() + stream.word_count * sizeof(uint32_t);
+    const uint64_t golomb_bytes = budget == UINT64_MAX ?
+        stream.codes.size() + stream.word_count * sizeof(uint32_t) : budget;
     if (golomb_bytes <= bins)
         return;
 

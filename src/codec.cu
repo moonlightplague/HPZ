@@ -105,15 +105,16 @@ std::vector<Exception> encode_exceptions(Channels<const float> input, const uint
 
 template<class Key>
 void encode_velocity(Chunk &chunk, const Key *keys, Axes<const float> input, const uint32_t *rows,
-                     Entropy entropy, VelocityPlans plan = {}) {
+                     Entropy entropy, VelocityPlans plan = {}, bool preflight = false) {
     if (chunk.scheme == Scheme::Multiset) {
+        const bool token = entropy == Entropy::Token;
         if (chunk.velocity.key_bits <= 32) {
-            encode_velocity_slices<Key, uint32_t>(chunk, keys, plan);
-            if (entropy == Entropy::Token)
+            encode_velocity_slices<Key, uint32_t>(chunk, keys, plan, token && preflight);
+            if (token && !preflight)
                 try_token_gaps<Key, uint32_t>(chunk, keys);
         } else {
-            encode_velocity_slices<Key, uint64_t>(chunk, keys, plan);
-            if (entropy == Entropy::Token)
+            encode_velocity_slices<Key, uint64_t>(chunk, keys, plan, token && preflight);
+            if (token && !preflight)
                 try_token_gaps<Key, uint64_t>(chunk, keys);
         }
     } else if (chunk.scheme == Scheme::Lorenzo) {
@@ -158,7 +159,7 @@ Chunk encode_fast_chunk(Channels<const float> input, uint32_t n, Extent grid, Po
         slots.compact(chunk);
     }
 
-    encode_velocity(chunk, keys.get(), input.group(3), row_ids(), entropy, plan);
+    encode_velocity(chunk, keys.get(), input.group(3), row_ids(), entropy, plan, true);
     if (status & needs_exceptions)
         chunk.exceptions = encode_exceptions(input, masks->get(), row_ids(), n);
     return chunk;

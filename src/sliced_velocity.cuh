@@ -205,7 +205,7 @@ __device__ void write_velocity_slice(const T *input, uint32_t values, const uint
 template<class Key, class Gap>
 __global__ void __launch_bounds__(slice_threads, 3)
 write_velocity_slices(const Key *keys, uint32_t n, VelocityParams params, const uint8_t *codes,
-                      const SliceLayout *offsets, SlicedStreams output) {
+                      const SliceLayout *offsets, SlicedStreams output, bool token_gaps) {
     __shared__ VelocitySymbols<Gap> symbols;
     __shared__ uint32_t words[superblock * sizeof(Gap) / sizeof(uint32_t)];
     __shared__ WriteScan<slice_items>::TempStorage scan;
@@ -228,13 +228,19 @@ write_velocity_slices(const Key *keys, uint32_t n, VelocityParams params, const 
                              output.codes[axis], begin.counts.first_codes, output.words[axis],
                              begin.words[axis], end.words[axis] - begin.words[axis], words, scan);
     }
-    write_velocity_slice(symbols.gaps, valid - segments, block_codes + 3 * codes_per_superblock,
-                         output.codes[3], begin.counts.gap_codes, output.words[3],
-                         begin.words[3], end.words[3] - begin.words[3], words, scan);
+    if (!token_gaps)
+        write_velocity_slice(symbols.gaps, valid - segments, block_codes + 3 * codes_per_superblock,
+                             output.codes[3], begin.counts.gap_codes, output.words[3],
+                             begin.words[3], end.words[3] - begin.words[3], words, scan);
 }
 
 template<class Key, class Gap>
-void encode_velocity_slices(Chunk &chunk, const Key *keys, VelocityPlans plan = {}) {
+void try_token_gaps(Chunk &chunk, const Key *keys, uint64_t budget = UINT64_MAX);
+
+// With preflight, Token gaps are tried against the planned Golomb size first,
+// and the Golomb Gap stream is written only when Token does not replace it.
+template<class Key, class Gap>
+void encode_velocity_slices(Chunk &chunk, const Key *keys, VelocityPlans plan = {}, bool preflight = false) {
     const uint32_t blocks = superblocks(chunk.n);
     DeviceBuffer<SliceLayout> layout(plan.layouts ? 0 : blocks), offsets(blocks + 1);
     DeviceBuffer<uint8_t> plan_codes(plan.layouts ? 0 : size_t(blocks) * velocity_plan_codes);
@@ -245,33 +251,41 @@ void encode_velocity_slices(Chunk &chunk, const Key *keys, VelocityPlans plan = 
         cuda_check(cudaGetLastError());
     }
     const SliceLayout total = scan_slices(plan.layouts, offsets, blocks, AddSliceLayout{});
+    chunk.segments = total.counts.segments;
+    chunk.sliced_velocities = true;
+    if (preflight)
+        try_token_gaps<Key, Gap>(chunk, keys, uint64_t(total.counts.gap_codes) + 4 * total.words[3]);
+    const bool token_gaps = chunk.gaps.token;
 
     const uint32_t code_count[] = {total.counts.first_codes, total.counts.first_codes,
                                   total.counts.first_codes, total.counts.gap_codes};
-    DeviceBuffer<uint8_t> codes0(code_count[0]), codes1(code_count[1]), codes2(code_count[2]), codes3(code_count[3]);
+    DeviceBuffer<uint8_t> codes0(code_count[0]), codes1(code_count[1]), codes2(code_count[2]),
+                          codes3(token_gaps ? 0 : code_count[3]);
     Stream *streams[] = {&chunk.residuals[0], &chunk.residuals[1], &chunk.residuals[2], &chunk.gaps};
     const DeviceBuffer<uint8_t> *codes[] = {&codes0, &codes1, &codes2, &codes3};
     DeviceBuffer<uint16_t> sizes(4 * blocks);
-    SlicedStreams view;
+    SlicedStreams view{};
     view.sizes = sizes.get();
     for (int j = 0; j < 4; ++j) {
+        if (j == 3 && token_gaps)
+            continue;
         view.codes[j] = codes[j]->get();
         view.words[j] = streams[j]->allocate_words(total.words[j]);
     }
     write_velocity_slices<Key, Gap><<<blocks, slice_threads, 0, cuda_stream()>>>(keys, chunk.n, chunk.velocity,
-                                                            plan.codes, offsets.get(), view);
+                                                            plan.codes, offsets.get(), view, token_gaps);
     cuda_check(cudaGetLastError());
 
     for (int j = 0; j < 4; ++j) {
         Stream &stream = *streams[j];
+        if (j == 3 && token_gaps)
+            continue;
         stream.codes.resize(code_count[j]);
         codes[j]->download(stream.codes.data(), code_count[j]);
         stream.sizes.resize(blocks);
         cuda_transfer(stream.sizes.data(), sizes.get() + j * blocks, blocks * sizeof(uint16_t),
                       cudaMemcpyDeviceToHost);
     }
-    chunk.segments = total.counts.segments;
-    chunk.sliced_velocities = true;
 }
 
 __device__ inline uint32_t segment_bits(RunStarts starts, uint32_t block, uint32_t word, uint32_t valid) {
@@ -343,7 +357,7 @@ __global__ void prepare_gap_tokens(Starts starts, const Key *keys, uint32_t n,
 }
 
 template<class Key, class Gap>
-void try_token_gaps(Chunk &chunk, const Key *keys) {
+void try_token_gaps(Chunk &chunk, const Key *keys, uint64_t budget) {
     if (chunk.n == chunk.segments)
         return;
     const uint32_t blocks = superblocks(chunk.n);
@@ -354,7 +368,7 @@ void try_token_gaps(Chunk &chunk, const Key *keys) {
         KeyStarts<Key>{keys, chunk.velocity.key_bits}, keys, chunk.n, values.get(), contexts.get(), sizes.get());
     cuda_check(cudaGetLastError());
     try_token_stream<gap_token_contexts>(
-        chunk.gaps, TokenInput<GapValues<Gap>>{{values.get()}, chunk.n, sizes.get(), contexts.get()});
+        chunk.gaps, TokenInput<GapValues<Gap>>{{values.get()}, chunk.n, sizes.get(), contexts.get()}, budget);
 }
 
 struct VelocityStreamViews {
