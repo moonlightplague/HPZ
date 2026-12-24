@@ -317,11 +317,18 @@ struct GapValues {
     __device__ Gap operator()(uint32_t i) const { return values[i]; }
 };
 
-template<class Starts, class Key, class Gap>
+// Fused also counts the Token histogram in shared memory, which replaces token_histogram.
+template<class Starts, class Key, class Gap, bool Fused = false>
 __global__ void prepare_gap_tokens(Starts starts, const Key *keys, uint32_t n,
-                                   Gap *gaps, uint8_t *contexts, uint16_t *sizes) {
+                                   Gap *gaps, uint8_t *contexts, uint16_t *sizes, uint32_t *histogram = nullptr) {
     __shared__ SegmentScan::TempStorage scratch;
     __shared__ uint16_t heads[superblock + 1];
+    constexpr int bins = gap_token_contexts * token_symbols;
+    __shared__ uint32_t local_histogram[Fused ? bins : 1];
+    if constexpr (Fused) {
+        for (int bin = threadIdx.x; bin < bins; bin += blockDim.x)
+            local_histogram[bin] = 0;
+    }
     const uint32_t slice = blockIdx.x;
     const uint32_t base = slice * superblock;
     const uint32_t valid = min(uint32_t(superblock), n - base);
@@ -349,10 +356,21 @@ __global__ void prepare_gap_tokens(Starts starts, const Key *keys, uint32_t n,
         if (i < valid && !first[j]) {
             const uint32_t offset = base + i - rank[j];
             const uint32_t length = heads[rank[j]] - heads[rank[j] - 1];
-            contexts[offset] = min(bit_length(length), gap_token_contexts + 1) - 2;
-            if (keys)
-                gaps[offset] = keys[base + i] - keys[base + i - 1];
+            const uint32_t context = min(bit_length(length), gap_token_contexts + 1) - 2;
+            contexts[offset] = context;
+            if (keys) {
+                const Gap gap = keys[base + i] - keys[base + i - 1];
+                gaps[offset] = gap;
+                if constexpr (Fused)
+                    atomicAdd(local_histogram + context * token_symbols + split_token(gap).symbol, 1u);
+            }
         }
+    }
+    if constexpr (Fused) {
+        __syncthreads();
+        for (int bin = threadIdx.x; bin < bins; bin += blockDim.x)
+            if (local_histogram[bin])
+                atomicAdd(histogram + bin, local_histogram[bin]);
     }
 }
 
@@ -364,11 +382,16 @@ void try_token_gaps(Chunk &chunk, const Key *keys, uint64_t budget) {
     DeviceBuffer<Gap> values(chunk.n);
     DeviceBuffer<uint8_t> contexts(chunk.n);
     DeviceBuffer<uint16_t> sizes(blocks);
-    prepare_gap_tokens<<<blocks, slice_threads, 0, cuda_stream()>>>(
-        KeyStarts<Key>{keys, chunk.velocity.key_bits}, keys, chunk.n, values.get(), contexts.get(), sizes.get());
+    constexpr int bins = gap_token_contexts * token_symbols;
+    DeviceBuffer<uint32_t> histogram(bins);
+    cuda_zero(histogram.get(), bins * sizeof(uint32_t));
+    prepare_gap_tokens<KeyStarts<Key>, Key, Gap, true><<<blocks, slice_threads, 0, cuda_stream()>>>(
+        KeyStarts<Key>{keys, chunk.velocity.key_bits}, keys, chunk.n, values.get(), contexts.get(), sizes.get(),
+        histogram.get());
     cuda_check(cudaGetLastError());
     try_token_stream<gap_token_contexts>(
-        chunk.gaps, TokenInput<GapValues<Gap>>{{values.get()}, chunk.n, sizes.get(), contexts.get()}, budget);
+        chunk.gaps, TokenInput<GapValues<Gap>>{{values.get()}, chunk.n, sizes.get(), contexts.get()}, budget,
+        &histogram);
 }
 
 struct VelocityStreamViews {

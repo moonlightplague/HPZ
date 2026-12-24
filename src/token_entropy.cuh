@@ -140,19 +140,24 @@ __global__ void write_token_slices(TokenInput<Values> input, const TokenCode *bo
 
 // A finite budget is the planned Golomb size of a stream that has not been written yet.
 template<int Tables, class Values>
-void try_token_stream(Stream &stream, TokenInput<Values> input, uint64_t budget = UINT64_MAX) {
+void try_token_stream(Stream &stream, TokenInput<Values> input, uint64_t budget = UINT64_MAX,
+                      const DeviceBuffer<uint32_t> *prepared_histogram = nullptr) {
     constexpr int bins = Tables * token_symbols;
     const uint64_t golomb_bytes = budget == UINT64_MAX ?
         stream.codes.size() + stream.word_count * sizeof(uint32_t) : budget;
     if (golomb_bytes <= bins)
         return;
 
-    DeviceBuffer<uint32_t> histogram(bins);
-    cuda_zero(histogram.get(), bins * sizeof(uint32_t));
-    token_histogram<Tables><<<grid_size(input.n), threads, 0, cuda_stream()>>>(input, histogram.get());
-    cuda_check(cudaGetLastError());
+    // A prepared histogram was counted by the producer of the values.
+    DeviceBuffer<uint32_t> histogram(prepared_histogram ? 0 : bins);
+    if (!prepared_histogram) {
+        cuda_zero(histogram.get(), bins * sizeof(uint32_t));
+        token_histogram<Tables><<<grid_size(input.n), threads, 0, cuda_stream()>>>(input, histogram.get());
+        cuda_check(cudaGetLastError());
+        prepared_histogram = &histogram;
+    }
     std::array<uint32_t, bins> counts{};
-    histogram.download(counts.data(), bins);
+    prepared_histogram->download(counts.data(), bins);
 
     std::vector<uint8_t> lengths;
     std::vector<TokenCode> book;
