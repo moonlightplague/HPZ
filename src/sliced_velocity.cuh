@@ -1,7 +1,6 @@
 #pragma once
 
 #include "velocity.cuh"
-#include "encode_options.hpp"
 #include "token_entropy.cuh"
 
 namespace hpz::detail {
@@ -236,8 +235,7 @@ write_velocity_slices(const Key *keys, uint32_t n, VelocityParams params, const 
 }
 
 template<class Key, class Gap>
-void try_token_gaps(Chunk &chunk, const Key *keys, uint64_t budget = UINT64_MAX,
-                    const SliceLayout *offsets = nullptr);
+void try_token_gaps(Chunk &chunk, const Key *keys, uint64_t budget = UINT64_MAX);
 
 // With preflight, Token gaps are tried against the planned Golomb size first,
 // and the Golomb Gap stream is written only when Token does not replace it.
@@ -256,7 +254,7 @@ void encode_velocity_slices(Chunk &chunk, const Key *keys, VelocityPlans plan = 
     chunk.segments = total.counts.segments;
     chunk.sliced_velocities = true;
     if (preflight)
-        try_token_gaps<Key, Gap>(chunk, keys, uint64_t(total.counts.gap_codes) + 4 * total.words[3], offsets.get());
+        try_token_gaps<Key, Gap>(chunk, keys, uint64_t(total.counts.gap_codes) + 4 * total.words[3]);
     const bool token_gaps = chunk.gaps.token;
 
     const uint32_t code_count[] = {total.counts.first_codes, total.counts.first_codes,
@@ -278,17 +276,16 @@ void encode_velocity_slices(Chunk &chunk, const Key *keys, VelocityPlans plan = 
                                                             plan.codes, offsets.get(), view, token_gaps);
     cuda_check(cudaGetLastError());
 
-    DownloadBatch downloads(batch_encode_downloads());
     for (int j = 0; j < 4; ++j) {
         Stream &stream = *streams[j];
         if (j == 3 && token_gaps)
             continue;
         stream.codes.resize(code_count[j]);
+        codes[j]->download(stream.codes.data(), code_count[j]);
         stream.sizes.resize(blocks);
-        downloads.copy(stream.codes.data(), codes[j]->get(), code_count[j]);
-        downloads.copy(stream.sizes.data(), sizes.get() + j * blocks, blocks);
+        cuda_transfer(stream.sizes.data(), sizes.get() + j * blocks, blocks * sizeof(uint16_t),
+                      cudaMemcpyDeviceToHost);
     }
-    downloads.finish();
 }
 
 __device__ inline uint32_t segment_bits(RunStarts starts, uint32_t block, uint32_t word, uint32_t valid) {
@@ -320,19 +317,10 @@ struct GapValues {
     __device__ Gap operator()(uint32_t i) const { return values[i]; }
 };
 
-struct PackedGapSlice {
-    const SliceLayout *offsets;
-
-    __device__ uint32_t operator()(uint32_t slice) const {
-        return slice * superblock - offsets[slice].counts.segments;
-    }
-};
-
 // Fused also counts the Token histogram in shared memory, which replaces token_histogram.
-template<class Starts, class Key, class Gap, bool Fused = false, class SliceStart = FixedTokenSlice>
+template<class Starts, class Key, class Gap, bool Fused = false>
 __global__ void prepare_gap_tokens(Starts starts, const Key *keys, uint32_t n,
-                                   Gap *gaps, uint8_t *contexts, uint16_t *sizes, uint32_t *histogram = nullptr,
-                                   SliceStart gap_start = {}) {
+                                   Gap *gaps, uint8_t *contexts, uint16_t *sizes, uint32_t *histogram = nullptr) {
     __shared__ SegmentScan::TempStorage scratch;
     __shared__ uint16_t heads[superblock + 1];
     constexpr int bins = gap_token_contexts * token_symbols;
@@ -366,7 +354,7 @@ __global__ void prepare_gap_tokens(Starts starts, const Key *keys, uint32_t n,
     for (int j = 0; j < slice_items; ++j) {
         const uint32_t i = begin + j;
         if (i < valid && !first[j]) {
-            const uint32_t offset = gap_start(slice) + i - rank[j];
+            const uint32_t offset = base + i - rank[j];
             const uint32_t length = heads[rank[j]] - heads[rank[j] - 1];
             const uint32_t context = min(bit_length(length), gap_token_contexts + 1) - 2;
             contexts[offset] = context;
@@ -386,33 +374,24 @@ __global__ void prepare_gap_tokens(Starts starts, const Key *keys, uint32_t n,
     }
 }
 
-template<class Key, class Gap, class SliceStart>
-void encode_token_gaps(Chunk &chunk, const Key *keys, uint64_t budget, uint32_t capacity, SliceStart gap_start) {
+template<class Key, class Gap>
+void try_token_gaps(Chunk &chunk, const Key *keys, uint64_t budget) {
+    if (chunk.n == chunk.segments)
+        return;
     const uint32_t blocks = superblocks(chunk.n);
-    DeviceBuffer<Gap> values(capacity);
-    DeviceBuffer<uint8_t> contexts(capacity);
+    DeviceBuffer<Gap> values(chunk.n);
+    DeviceBuffer<uint8_t> contexts(chunk.n);
     DeviceBuffer<uint16_t> sizes(blocks);
     constexpr int bins = gap_token_contexts * token_symbols;
     DeviceBuffer<uint32_t> histogram(bins);
     cuda_zero(histogram.get(), bins * sizeof(uint32_t));
-    prepare_gap_tokens<KeyStarts<Key>, Key, Gap, true, SliceStart><<<blocks, slice_threads, 0, cuda_stream()>>>(
+    prepare_gap_tokens<KeyStarts<Key>, Key, Gap, true><<<blocks, slice_threads, 0, cuda_stream()>>>(
         KeyStarts<Key>{keys, chunk.velocity.key_bits}, keys, chunk.n, values.get(), contexts.get(), sizes.get(),
-        histogram.get(), gap_start);
+        histogram.get());
     cuda_check(cudaGetLastError());
     try_token_stream<gap_token_contexts>(
-        chunk.gaps, TokenInput<GapValues<Gap>, SliceStart>{{values.get()}, chunk.n, sizes.get(), contexts.get(),
-                                                          gap_start}, budget, &histogram);
-}
-
-template<class Key, class Gap>
-void try_token_gaps(Chunk &chunk, const Key *keys, uint64_t budget, const SliceLayout *offsets) {
-    if (chunk.n == chunk.segments)
-        return;
-    if (offsets && compact_token_gaps()) {
-        encode_token_gaps<Key, Gap>(chunk, keys, budget, chunk.n - chunk.segments, PackedGapSlice{offsets});
-    } else {
-        encode_token_gaps<Key, Gap>(chunk, keys, budget, chunk.n, FixedTokenSlice{});
-    }
+        chunk.gaps, TokenInput<GapValues<Gap>>{{values.get()}, chunk.n, sizes.get(), contexts.get()}, budget,
+        &histogram);
 }
 
 struct VelocityStreamViews {

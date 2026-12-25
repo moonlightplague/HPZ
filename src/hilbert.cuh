@@ -26,21 +26,11 @@ __host__ __device__ inline uint64_t hilbert(HilbertCoordinates point, int bits) 
     }
     x[1] ^= x[0];
     x[2] ^= x[1];
-#ifdef HPZ_ABLATION_HILBERT_LOOP
     uint32_t gray = 0;
     for (uint32_t bit = top; bit > 1; bit >>= 1) {
         if (x[2] & bit)
             gray ^= bit - 1;
     }
-#else
-    // Each mask bit is the XOR of the more significant coordinate bits.
-    uint32_t gray = x[2] >> 1;
-    gray ^= gray >> 1;
-    gray ^= gray >> 2;
-    gray ^= gray >> 4;
-    gray ^= gray >> 8;
-    gray ^= gray >> 16;
-#endif
     return morton(x[2] ^ gray, x[1] ^ gray, x[0] ^ gray);
 }
 

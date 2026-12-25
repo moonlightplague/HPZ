@@ -20,25 +20,20 @@ __device__ inline Token split_token(uint64_t value) {
     return {4 + 4 * raw_bits + static_cast<uint32_t>((value >> raw_bits) & 3), raw_bits};
 }
 
-struct FixedTokenSlice {
-    __device__ uint32_t operator()(uint32_t slice) const { return slice * superblock; }
-};
-
-template<class Values, class SliceStart = FixedTokenSlice>
+template<class Values>
 struct TokenInput {
     Values values;
     uint32_t n;
     const uint16_t *slice_sizes;
     const uint8_t *contexts;
-    SliceStart start{};
 
     __device__ uint32_t size(uint32_t slice) const {
         return slice_sizes ? slice_sizes[slice] : min(uint32_t(superblock), n - slice * superblock);
     }
 };
 
-template<int Tables, class Values, class SliceStart>
-__global__ void token_histogram(TokenInput<Values, SliceStart> input, uint32_t *histogram) {
+template<int Tables, class Values>
+__global__ void token_histogram(TokenInput<Values> input, uint32_t *histogram) {
     constexpr int bins = Tables * token_symbols;
     __shared__ uint32_t counts[bins];
     for (int bin = threadIdx.x; bin < bins; bin += blockDim.x)
@@ -51,9 +46,8 @@ __global__ void token_histogram(TokenInput<Values, SliceStart> input, uint32_t *
         const unsigned mask = __ballot_sync(full_warp, active);
         if (!active)
             continue;
-        const uint32_t index = input.start(i / superblock) + i % superblock;
-        const unsigned context = Tables == 1 ? 0 : input.contexts[index];
-        const unsigned bin = context * token_symbols + split_token(input.values(index)).symbol;
+        const unsigned context = Tables == 1 ? 0 : input.contexts[i];
+        const unsigned bin = context * token_symbols + split_token(input.values(i)).symbol;
 #if __CUDA_ARCH__ >= 700
         const unsigned peers = __match_any_sync(mask, bin);
         if ((threadIdx.x % warp_size) == __ffs(peers) - 1)
@@ -73,26 +67,25 @@ __global__ void token_histogram(TokenInput<Values, SliceStart> input, uint32_t *
 constexpr int token_threads = 256;
 constexpr int token_items = superblock / token_threads;
 
-template<class Values, class SliceStart>
-__device__ TokenCode select_token_code(TokenInput<Values, SliceStart> input, const TokenCode *book,
+template<class Values>
+__device__ TokenCode select_token_code(TokenInput<Values> input, const TokenCode *book,
                                         uint32_t i, Token token) {
     const uint32_t context = input.contexts ? input.contexts[i] : 0;
     return book[context * token_symbols + token.symbol];
 }
 
-template<class Values, class SliceStart>
-__global__ void plan_token_slices(TokenInput<Values, SliceStart> input, const TokenCode *book, uint16_t *sizes) {
+template<class Values>
+__global__ void plan_token_slices(TokenInput<Values> input, const TokenCode *book, uint16_t *sizes) {
     using Reduce = cub::BlockReduce<uint32_t, token_threads>;
     __shared__ typename Reduce::TempStorage scratch;
     const uint32_t slice = blockIdx.x;
     const uint32_t valid = input.size(slice);
-    const uint32_t input_start = input.start(slice);
     uint32_t bits = 0;
 #pragma unroll
     for (int j = 0; j < token_items; ++j) {
         const uint32_t item = threadIdx.x * token_items + j;
         if (item < valid) {
-            const uint32_t i = input_start + item;
+            const uint32_t i = slice * superblock + item;
             const Token token = split_token(input.values(i));
             bits += select_token_code(input, book, i, token).length + token.raw_bits;
         }
@@ -102,8 +95,8 @@ __global__ void plan_token_slices(TokenInput<Values, SliceStart> input, const To
         sizes[slice] = (bits + 31) / 32;
 }
 
-template<class Values, class SliceStart>
-__global__ void write_token_slices(TokenInput<Values, SliceStart> input, const TokenCode *book,
+template<class Values>
+__global__ void write_token_slices(TokenInput<Values> input, const TokenCode *book,
                                     const uint64_t *offsets, uint32_t *payload) {
     constexpr int capacity = superblock * (64 + token_code_bits) / 32;
     using Scan = cub::BlockScan<uint32_t, token_threads>;
@@ -113,7 +106,6 @@ __global__ void write_token_slices(TokenInput<Values, SliceStart> input, const T
     const uint64_t start = offsets[slice];
     const uint32_t size = offsets[slice + 1] - start;
     const uint32_t valid = input.size(slice);
-    const uint32_t input_start = input.start(slice);
     for (uint32_t i = threadIdx.x; i < size; i += token_threads)
         words[i] = 0;
 
@@ -124,7 +116,7 @@ __global__ void write_token_slices(TokenInput<Values, SliceStart> input, const T
     for (int j = 0; j < token_items; ++j) {
         const uint32_t item = threadIdx.x * token_items + j;
         if (item < valid) {
-            const uint32_t i = input_start + item;
+            const uint32_t i = slice * superblock + item;
             values[j] = input.values(i);
             const Token token = split_token(values[j]);
             codes[j] = select_token_code(input, book, i, token);
@@ -147,8 +139,8 @@ __global__ void write_token_slices(TokenInput<Values, SliceStart> input, const T
 }
 
 // A finite budget is the planned Golomb size of a stream that has not been written yet.
-template<int Tables, class Values, class SliceStart>
-void try_token_stream(Stream &stream, TokenInput<Values, SliceStart> input, uint64_t budget = UINT64_MAX,
+template<int Tables, class Values>
+void try_token_stream(Stream &stream, TokenInput<Values> input, uint64_t budget = UINT64_MAX,
                       const DeviceBuffer<uint32_t> *prepared_histogram = nullptr) {
     constexpr int bins = Tables * token_symbols;
     const uint64_t golomb_bytes = budget == UINT64_MAX ?

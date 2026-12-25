@@ -377,12 +377,10 @@ public:
         chunk.runs = total.runs;
         chunk.cells.codes.resize(total.codes);
         chunk.counts.codes.resize(total.codes);
+        cell_codes.download(chunk.cells.codes.data(), total.codes);
+        count_codes.download(chunk.counts.codes.data(), total.codes);
         std::vector<TileBlock> metadata(total.blocks);
-        DownloadBatch downloads(batch_encode_downloads());
-        downloads.copy(chunk.cells.codes.data(), cell_codes.get(), total.codes);
-        downloads.copy(chunk.counts.codes.data(), count_codes.get(), total.codes);
-        downloads.copy(metadata.data(), blocks.get(), total.blocks);
-        downloads.finish();
+        blocks.download(metadata.data(), total.blocks);
         chunk.tile_runs.reserve(total.blocks);
         chunk.totals.reserve(total.blocks);
         chunk.cells.sizes.reserve(total.blocks);

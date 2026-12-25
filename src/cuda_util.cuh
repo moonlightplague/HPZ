@@ -106,44 +106,6 @@ inline void cuda_transfer(void *destination, const void *source, size_t bytes, c
     cuda_check(cudaStreamSynchronize(stream));
 }
 
-// Destinations must outlive this object, including when a copy submission fails.
-class DownloadBatch {
-public:
-    explicit DownloadBatch(bool batch) : stream_(cuda_stream()), batch_(batch) {}
-
-    ~DownloadBatch() {
-        if (pending_)
-            cudaStreamSynchronize(stream_);
-    }
-
-    DownloadBatch(const DownloadBatch &) = delete;
-    DownloadBatch &operator=(const DownloadBatch &) = delete;
-
-    template<class T>
-    void copy(T *destination, const T *source, size_t count) {
-        if (count == 0)
-            return;
-        if (batch_) {
-            pending_ = true;
-            cuda_check(cudaMemcpyAsync(destination, source, count * sizeof(T), cudaMemcpyDeviceToHost, stream_));
-        } else {
-            cuda_transfer(destination, source, count * sizeof(T), cudaMemcpyDeviceToHost, stream_);
-        }
-    }
-
-    void finish() {
-        if (pending_) {
-            cuda_check(cudaStreamSynchronize(stream_));
-            pending_ = false;
-        }
-    }
-
-private:
-    cudaStream_t stream_;
-    bool batch_;
-    bool pending_ = false;
-};
-
 class DeviceGuard {
 public:
     explicit DeviceGuard(int device) {
