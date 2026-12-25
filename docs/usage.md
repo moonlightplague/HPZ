@@ -72,6 +72,8 @@ library C++ API uses the caller's pool configuration.
 With `--fast --entropy token -m rel --tile 4096 --streams 1`, six-field
 host inputs spanning multiple chunks use a parallel CPU scan for global
 bounds. HPZ then uploads the next chunk while encoding the current one.
+It also computes the previous chunk's CRC32 in the background during
+encoding and completes that checksum before appending the current chunk.
 A second device buffer needs up to 24 bytes per configured chunk particle.
 If CUDA cannot allocate the pipeline buffers, HPZ retries with one input
 buffer and the same global bounds. The C++ API applies the same policy to

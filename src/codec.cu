@@ -725,6 +725,8 @@ std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
     const int concurrency = static_cast<int>(std::min<uint64_t>(options.streams, chunks));
     auto encode_file = [&](int workers, bool prefetch) {
         auto file = begin_file(options, fields.n, static_cast<uint32_t>(chunks));
+        // Join any outstanding checksum before destroying the archive on error.
+        PendingChunkCrc pending_crc;
         auto make_input = [&](size_t index) {
             const uint64_t offset = uint64_t(index) * options.chunk;
             const uint32_t count = std::min<uint64_t>(options.chunk, fields.n - offset);
@@ -760,7 +762,11 @@ std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
                 encode_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.entropy) :
                 encode_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.entropy);
         }, [&](size_t i, const Chunk &chunk) {
-            append_chunk(file, static_cast<uint32_t>(i), static_cast<uint32_t>(chunks), chunk);
+            // The previous checksum can run during encoding, but must finish
+            // before append_chunk can reallocate or modify the archive.
+            pending_crc.finish(file);
+            append_chunk(file, static_cast<uint32_t>(i), static_cast<uint32_t>(chunks), chunk,
+                         prefetch && i + 1 < chunks ? &pending_crc : nullptr);
             // Finish all input readers before the next iteration can reuse this slot.
             if (prefetch)
                 cuda_check(cudaStreamSynchronize(cuda_stream()));

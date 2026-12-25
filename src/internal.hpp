@@ -4,6 +4,7 @@
 #include "cuda_util.cuh"
 
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <vector>
 
@@ -101,7 +102,19 @@ struct Directory {
 };
 
 std::vector<uint8_t> begin_file(const Options &options, uint64_t n, uint32_t chunks);
-void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, const Chunk &chunk);
+class PendingChunkCrc {
+public:
+    // Keep the payload address valid until finish() or destruction.
+    void start(const uint8_t *payload, size_t length, size_t crc_offset);
+    void finish(std::vector<uint8_t> &file);
+
+private:
+    size_t offset_{};
+    std::future<uint32_t> crc_;
+};
+
+void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, const Chunk &chunk,
+                  PendingChunkCrc *pending_crc = nullptr);
 Directory read_directory(const uint8_t *buf, size_t len);
 Chunk read_chunk(const uint8_t *buf, const ChunkEntry &entry, bool positions_only);
 
