@@ -5,10 +5,15 @@ find_package(CUDAToolkit 12.8 REQUIRED)
 find_package(Threads REQUIRED)
 find_package(ZLIB 1.2.9 REQUIRED)
 
-add_library(hpz src/codec.cu src/format.cpp)
+add_library(hpz src/codec.cu src/extent.cpp src/format.cpp)
 target_include_directories(hpz PUBLIC include)
 target_compile_features(hpz PUBLIC cxx_std_17 PRIVATE cuda_std_17)
 target_link_libraries(hpz PRIVATE CUDA::cudart Threads::Threads ZLIB::ZLIB)
+
+find_package(OpenMP QUIET COMPONENTS CXX)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(hpz PRIVATE OpenMP::OpenMP_CXX)
+endif()
 
 # Use accelerated IEEE CRC32 when available. zlib remains the portable fallback.
 find_package(libdeflate CONFIG QUIET)

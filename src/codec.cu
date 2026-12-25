@@ -698,7 +698,13 @@ std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
     if (fields.on_device)
         cuda_check(cudaStreamSynchronize(nullptr));
     const bool skip_positions = options.domain && options.eb_mode == EbMode::Abs;
+    const bool pipeline_input = !fields.on_device && channels == 6 && chunks > 1 &&
+                                options.streams == 1 && options.mode == Mode::Fast &&
+                                options.entropy == Entropy::Token && options.eb_mode == EbMode::Rel &&
+                                options.tile == 4096;
     const Extent measured = [&] {
+        if (pipeline_input)
+            return measure_host_extent(fields);
         ExecutionStream stream;
         const StreamBinding binding(stream);
         return measure_extent(fields, options.chunk, skip_positions ? 3 : 0, channels);
@@ -717,12 +723,34 @@ std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
     }
 
     const int concurrency = static_cast<int>(std::min<uint64_t>(options.streams, chunks));
-    return with_allocation_retry(concurrency, [&](int workers) {
+    auto encode_file = [&](int workers, bool prefetch) {
         auto file = begin_file(options, fields.n, static_cast<uint32_t>(chunks));
+        auto make_input = [&](size_t index) {
+            const uint64_t offset = uint64_t(index) * options.chunk;
+            const uint32_t count = std::min<uint64_t>(options.chunk, fields.n - offset);
+            return InputChunk(fields, offset, count, channels);
+        };
+        std::unique_ptr<ExecutionStream> uploads[2];
+        auto upload = [&](size_t index) {
+            DeviceGuard guard(options.device);
+            const StreamBinding binding(*uploads[index % 2]);
+            auto input = make_input(index);
+            cuda_check(cudaStreamSynchronize(cuda_stream()));
+            return input;
+        };
+        // A pending task is joined before its streams and captures are destroyed.
+        std::future<InputChunk> pending;
+        if (prefetch) {
+            uploads[0] = std::make_unique<ExecutionStream>();
+            uploads[1] = std::make_unique<ExecutionStream>();
+            pending = std::async(std::launch::async | std::launch::deferred, upload, 0);
+        }
         process_chunks(chunks, workers, options.device, [&](size_t i) {
             const uint64_t offset = uint64_t(i) * options.chunk;
             const uint32_t n = std::min<uint64_t>(options.chunk, fields.n - offset);
-            const InputChunk input(fields, offset, n, channels);
+            const InputChunk input = prefetch ? pending.get() : make_input(i);
+            if (prefetch && i + 1 < chunks)
+                pending = std::async(std::launch::async | std::launch::deferred, upload, i + 1);
             if (options.mode == Mode::Fast) {
                 return position.bits + velocity.key_bits <= 32 ?
                     encode_fast_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.tile, options.entropy) :
@@ -733,9 +761,24 @@ std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
                 encode_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.entropy);
         }, [&](size_t i, const Chunk &chunk) {
             append_chunk(file, static_cast<uint32_t>(i), static_cast<uint32_t>(chunks), chunk);
+            // Finish all input readers before the next iteration can reuse this slot.
+            if (prefetch)
+                cuda_check(cudaStreamSynchronize(cuda_stream()));
         });
         return file;
-    });
+    };
+
+    if (pipeline_input) {
+        try {
+            return encode_file(1, true);
+        } catch (const CudaError &error) {
+            if (error.code != cudaErrorMemoryAllocation)
+                throw;
+            // Retry the complete archive with one input buffer and the same global extent.
+            return encode_file(1, false);
+        }
+    }
+    return with_allocation_retry(concurrency, [&](int workers) { return encode_file(workers, false); });
 }
 
 void decompress(const uint8_t *buf, size_t len, float *out[6], bool out_on_device) {

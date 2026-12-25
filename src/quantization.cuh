@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cuda_util.cuh"
+#include "extent.hpp"
 #include "velocity_quantization.cuh"
 
 #include <cub/block/block_reduce.cuh>
@@ -11,10 +12,6 @@
 #include <limits>
 
 namespace hpz::detail {
-
-struct Extent {
-    float lo[6]{}, hi[6]{};
-};
 
 class InputChunk {
 public:

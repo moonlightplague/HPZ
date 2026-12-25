@@ -67,6 +67,16 @@ The release threshold affects how much idle memory CUDA tries to retain
 across synchronization points. Active allocations can exceed it. The
 library C++ API uses the caller's pool configuration.
 
+### Host input pipeline
+
+With `--fast --entropy token -m rel --tile 4096 --streams 1`, six-field
+host inputs spanning multiple chunks use a parallel CPU scan for global
+bounds. HPZ then uploads the next chunk while encoding the current one.
+A second device buffer needs up to 24 bytes per configured chunk particle.
+If CUDA cannot allocate the pipeline buffers, HPZ retries with one input
+buffer and the same global bounds. The C++ API applies the same policy to
+equivalent options and host input.
+
 ## Token entropy coding and verification statistics
 
 Use `--entropy token` to enable [optional token coding](method.md#entropy-coding)

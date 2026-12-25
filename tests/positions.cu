@@ -421,15 +421,21 @@ void reused_stream_payloads() {
     hpz::Options options;
     options.chunk = min_chunk;
     options.entropy = hpz::Entropy::Token;
-    options.streams = 2;
-    const auto parallel = hpz::compress(fields, options);
-    options.streams = 1;
-    check(parallel == hpz::compress(fields, options), "Stable payloads on reused CUDA streams");
     std::vector<float> output(6 * axis.size());
     float *out[6];
     for (int i = 0; i < 6; ++i)
         out[i] = output.data() + i * axis.size();
-    hpz::decompress_verified(parallel.data(), parallel.size(), fields, out, 2);
+    for (const auto mode : {hpz::Mode::High, hpz::Mode::Fast}) {
+        options.mode = mode;
+        options.streams = 2;
+        const auto parallel = hpz::compress(fields, options);
+        options.streams = 1;
+        const auto serial = hpz::compress(fields, options);
+        check(parallel == serial, "Stable payloads on reused CUDA streams");
+        hpz::decompress_verified(serial.data(), serial.size(), fields, out, 2);
+    }
+    axis.back() = std::numeric_limits<float>::quiet_NaN();
+    rejects([&] { hpz::compress(fields, options); });
 }
 
 void fast_positions() {
