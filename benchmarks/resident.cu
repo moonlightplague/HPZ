@@ -1,4 +1,4 @@
-#include "../src/cuda_util.cuh"
+#include "../src/compression_pool.hpp"
 #include "hpz/hpz.hpp"
 
 #include <cuda_profiler_api.h>
@@ -122,7 +122,7 @@ int main(int argc, char **argv) {
 
         const hpz::Fields fields{in[0], in[1], in[2], in[3], in[4], in[5], n, on_device};
         {
-            const auto warm = hpz::compress(fields, options);
+            const auto warm = hpz::detail::compress_with_pool_reuse(fields, options);
             hpz::decompress(warm.data(), warm.size(), out, on_device, options.streams);
         }
 
@@ -138,7 +138,7 @@ int main(int argc, char **argv) {
             before.record();
             const double compress_start_cpu = process_ms();
             const auto start = Clock::now();
-            const auto encoded = hpz::compress(fields, options);
+            const auto encoded = hpz::detail::compress_with_pool_reuse(fields, options);
             const auto compressed = Clock::now();
             const double compress_cpu = process_ms() - compress_start_cpu;
             after.record();

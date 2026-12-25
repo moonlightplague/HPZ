@@ -1,4 +1,4 @@
-#include "../src/cuda_util.cuh"
+#include "../src/compression_pool.hpp"
 #include "../src/golomb.cuh"
 #include "../src/hilbert.cuh"
 #include "../src/token_entropy.cuh"
@@ -476,6 +476,41 @@ void fast_positions() {
     rejects([&] { hpz::compress(input, options); });
 }
 
+constexpr uint64_t mib = 1ull << 20;
+static_assert(recommended_pool_threshold(0, 32 * mib) == 0);
+static_assert(recommended_pool_threshold(mib, 0) == 0);
+static_assert(recommended_pool_threshold(mib, 32 * mib) == 32 * mib);
+static_assert(recommended_pool_threshold(mib + 1, 32 * mib) == 64 * mib);
+static_assert(recommended_pool_threshold(4 * mib, 32 * mib) == 128 * mib);
+static_assert(recommended_pool_threshold(8 * mib, 32 * mib) == 128 * mib);
+static_assert(recommended_pool_threshold(8 * mib + 1, 32 * mib) == 160 * mib);
+static_assert(recommended_pool_threshold(16 * mib, 32 * mib) == 256 * mib);
+static_assert(recommended_pool_threshold(1ull << 32, 32 * mib) == 512 * mib);
+
+void compression_pool_scope() {
+    cudaMemPool_t pool;
+    cuda_check(cudaDeviceGetMemPool(&pool, 0));
+    auto threshold = [&] {
+        uint64_t value;
+        cuda_check(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReleaseThreshold, &value));
+        return value;
+    };
+    const uint64_t previous = threshold();
+    const uint64_t raised = previous + 32 * mib;
+    struct EarlyExit {};
+    try {
+        const CompressionPoolScope outer(0, raised);
+        check(threshold() == raised, "Compression pool raises the threshold");
+        {
+            const CompressionPoolScope inner(0, 16 * mib);
+            check(threshold() == raised, "Compression pool preserves a higher threshold");
+        }
+        throw EarlyExit{};
+    } catch (const EarlyExit &) {
+        check(threshold() == previous, "Compression pool restores the threshold on exception");
+    }
+}
+
 void edge_cases() {
     auto options = position_options();
     const auto empty = hpz::compress({}, options);
@@ -537,6 +572,7 @@ int main(int argc, char **argv) {
             legacy_multiset(argv[1]);
         sliced_chunks_and_empty_gaps();
         reused_stream_payloads();
+        compression_pool_scope();
         edge_cases();
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

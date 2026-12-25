@@ -1,4 +1,4 @@
-#include "hpz/hpz.hpp"
+#include "compression_pool.hpp"
 
 #include <cuda_runtime_api.h>
 #include <fcntl.h>
@@ -261,7 +261,7 @@ void compress_particles(const Command &command) {
 
     const ParticleInput source(command.input, options.positions_only);
     const hpz::Fields fields = source.view();
-    const auto file = hpz::compress(fields, options);
+    const auto file = hpz::detail::compress_with_pool_reuse(fields, options);
     write_file(command.output, file.data(), file.size());
     const int channels = options.positions_only ? 3 : 6;
     const double raw_bytes = double(fields.n) * (channels * sizeof(float));

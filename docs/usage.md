@@ -52,6 +52,21 @@ Set `--streams N` to change concurrency and
 `--device N` to select the GPU. HPZ retries with one stream if a parallel CUDA
 allocation fails.
 
+### CUDA memory pool reuse
+
+For six-field FAST Token compression with 4096-particle tiles and one
+effective worker, the CLI raises the CUDA memory pool release threshold
+during compression and restores the previous value on exit from the call.
+This applies with `--streams 1` and when the input fits in a single chunk.
+For a nonempty input, let `n` be the lesser of the input and chunk particle
+counts. The CLI targets the largest of 32 MiB, 16 bytes times `n`, and
+32 bytes times `n` capped at 128 MiB. It rounds up to a multiple of 32 MiB
+and preserves a higher threshold already set by CUDA or the caller.
+
+The release threshold affects how much idle memory CUDA tries to retain
+across synchronization points. Active allocations can exceed it. The
+library C++ API uses the caller's pool configuration.
+
 ## Token entropy coding and verification statistics
 
 Use `--entropy token` to enable [optional token coding](method.md#entropy-coding)
