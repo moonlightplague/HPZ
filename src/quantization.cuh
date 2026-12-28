@@ -15,7 +15,7 @@ namespace hpz::detail {
 
 class InputChunk {
 public:
-    InputChunk(const Fields &fields, uint64_t offset, uint32_t count, int channels) {
+    InputChunk(const Fields &fields, uint64_t offset, size_t count, int channels) {
         const float *input[] = {fields.x, fields.y, fields.z, fields.vx, fields.vy, fields.vz};
         if (fields.on_device) {
             for (int axis = 0; axis < channels; ++axis)
@@ -23,11 +23,11 @@ public:
             return;
         }
 
-        const size_t bytes = size_t(count) * sizeof(float);
+        const size_t bytes = count * sizeof(float);
         auto *device = static_cast<float *>(execution_stream->input_buffer(bytes * channels));
         for (int axis = 0; axis < channels; ++axis) {
-            fields_.data[axis] = device + size_t(count) * axis;
-            cuda_check(cudaMemcpyAsync(device + size_t(count) * axis, input[axis] + offset, bytes,
+            fields_.data[axis] = device + count * axis;
+            cuda_check(cudaMemcpyAsync(device + count * axis, input[axis] + offset, bytes,
                                        cudaMemcpyHostToDevice, cuda_stream()));
         }
     }

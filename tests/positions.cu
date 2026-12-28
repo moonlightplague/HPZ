@@ -438,6 +438,49 @@ void reused_stream_payloads() {
     rejects([&] { hpz::compress(fields, options); });
 }
 
+void staged_host_input() {
+    const size_t n = min_chunk + 137;
+    std::vector<float> input[6];
+    const DeviceBuffer<float> resident(n * 6);
+    for (size_t axis = 0; axis < 6; ++axis) {
+        auto &values = input[axis];
+        values.resize(n);
+        for (size_t i = 0; i < n; ++i)
+            values[i] = (float((i * (97 + 2 * axis)) % 1021) - 512) / float(axis + 1);
+        // Each field has its own extrema in the partial final chunk.
+        values[n - 2] = -1024 - float(axis);
+        values[n - 1] = 1024 + 2 * float(axis);
+        cuda_transfer(resident.get() + axis * n, values.data(), n * sizeof(float),
+                      cudaMemcpyHostToDevice);
+    }
+    const hpz::Fields host{input[0].data(), input[1].data(), input[2].data(),
+                           input[3].data(), input[4].data(), input[5].data(), n};
+    auto *data = resident.get();
+    const hpz::Fields device{data, data + n, data + 2 * n,
+                             data + 3 * n, data + 4 * n, data + 5 * n, n, true};
+    hpz::Options options;
+    options.chunk = min_chunk;
+    options.streams = 2;
+    for (const auto mode : {hpz::Mode::High, hpz::Mode::Fast}) {
+        options.mode = mode;
+        for (const auto entropy : {hpz::Entropy::Golomb, hpz::Entropy::Token}) {
+            options.entropy = entropy;
+            const auto file = hpz::compress(host, options);
+            check(file == hpz::compress(device, options), "Six-field host and device archives differ");
+        }
+    }
+
+    options.positions_only = true;
+    options.streams = 1;
+    options.eb_mode = hpz::EbMode::RelMin;
+    check(hpz::compress(host, options) == hpz::compress(device, options),
+          "Position-only host and device archives differ");
+    options.eb_mode = hpz::EbMode::Abs;
+    options.domain = std::array<double, 6>{-1030, 1030, -1030, 1030, -1030, 1030};
+    check(hpz::compress(host, options) == hpz::compress(device, options),
+          "Fixed-domain host and device archives differ");
+}
+
 void fast_positions() {
     constexpr uint32_t n = 8193;
     std::vector<float> x(n), y(n), z(n);
@@ -578,6 +621,7 @@ int main(int argc, char **argv) {
             legacy_multiset(argv[1]);
         sliced_chunks_and_empty_gaps();
         reused_stream_payloads();
+        staged_host_input();
         compression_pool_scope();
         edge_cases();
     } catch (const std::exception &error) {

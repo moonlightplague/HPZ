@@ -35,14 +35,14 @@ std::pair<float, float> field_extent(const float *values, uint64_t count) {
 
 } // namespace
 
-Extent measure_host_extent(const Fields &fields) {
+Extent measure_host_extent(const Fields &fields, int first, int channels) {
     const float *columns[] = {fields.x, fields.y, fields.z, fields.vx, fields.vy, fields.vz};
     std::future<std::pair<float, float>> pending[6];
-    for (int axis = 0; axis < 6; ++axis)
+    for (int axis = first; axis < channels; ++axis)
         pending[axis] = std::async(std::launch::async | std::launch::deferred, field_extent, columns[axis], fields.n);
 
     Extent extent;
-    for (int axis = 0; axis < 6; ++axis) {
+    for (int axis = first; axis < channels; ++axis) {
         const auto [lo, hi] = pending[axis].get();
         if (!std::isfinite(lo) || !std::isfinite(hi))
             throw std::invalid_argument("Particle fields must contain finite values");

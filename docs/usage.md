@@ -69,15 +69,23 @@ library C++ API uses the caller's pool configuration.
 
 ### Host input pipeline
 
-With `--fast --entropy token -m rel --tile 4096 --streams 1`, six-field
-host inputs spanning multiple chunks use a parallel CPU scan for global
-bounds. HPZ then uploads the next chunk while encoding the current one.
-It also computes the previous chunk's CRC32 in the background during
-encoding and completes that checksum before appending the current chunk.
-A second device buffer needs up to 24 bytes per configured chunk particle.
-If CUDA cannot allocate the pipeline buffers, HPZ retries with one input
-buffer and the same global bounds. The C++ API applies the same policy to
-equivalent options and host input.
+When the input fields and encoder workspace fit in device memory, HPZ uploads
+the fields once, computes global bounds on the GPU, and encodes from those
+device buffers. This applies to HIGH and FAST, Golomb and Token, three- and
+six-field inputs, all error-bound modes, and all supported stream counts.
+Device input uses its existing buffers directly. A fixed position domain
+with an absolute error bound lets HPZ skip the position range scan.
+
+For larger host inputs, HPZ scans the required fields on the CPU and uploads
+each chunk for encoding. With `--fast --entropy token -m rel --tile 4096 --streams 1`
+and six fields spanning multiple chunks, HPZ prefetches the next chunk
+during encoding and overlaps CRC32 with the next chunk's encoding. The
+prefetch buffer needs up to 24 bytes per configured chunk particle.
+
+HPZ checks available device memory before staging the full input. If a CUDA
+allocation still fails, it releases the staged buffer before retrying via
+the host scan and chunk uploads. An allocation retry can cause additional
+transfers. The C++ API uses the same policy.
 
 ## Token entropy coding and verification statistics
 

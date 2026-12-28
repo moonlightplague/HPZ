@@ -664,47 +664,16 @@ void decompress_all(const uint8_t *buf, size_t len, float *out[6], bool on_devic
 
 namespace hpz {
 
-std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
+namespace {
+
+std::vector<uint8_t> compress_input(const Fields &fields, const Options &options,
+                                    const detail::Extent &domain, uint32_t chunks,
+                                    int channels, bool host_pipeline) {
     using namespace detail;
-    if (options.store_order)
-        throw std::invalid_argument("HPZ compression uses codec order");
-    if (options.mode != Mode::High && options.mode != Mode::Fast)
-        throw std::invalid_argument("Unknown compression mode");
-    if (options.entropy != Entropy::Golomb && options.entropy != Entropy::Token)
-        throw std::invalid_argument("Unknown entropy mode");
-    if (options.mode == Mode::Fast && !supported_tile(options.tile))
-        throw std::invalid_argument("FAST tile size must be 1024, 2048, or 4096");
-    if (options.eb_mode != EbMode::Abs && options.eb_mode != EbMode::Rel && options.eb_mode != EbMode::RelMin)
-        throw std::invalid_argument("Unknown error-bound mode");
-    if (!std::isfinite(options.eps_pos) || options.eps_pos < 0 ||
-        (!options.positions_only && (!std::isfinite(options.eps_vel) || options.eps_vel < 0)))
-        throw std::invalid_argument("Particle error bounds must be finite and nonnegative");
-    if (options.chunk < min_chunk || options.chunk > max_chunk)
-        throw std::invalid_argument("Chunk size must be in [1048576, 268435456]");
-    const uint64_t chunks = fields.n / options.chunk + (fields.n % options.chunk != 0);
-    if (chunks > UINT32_MAX || fields.n > SIZE_MAX / sizeof(float))
-        throw std::invalid_argument("Particle count exceeds the supported range");
-
-    validate_stream_count(options.streams);
-    Extent domain;
-    if (options.domain)
-        apply_domain(domain, *options.domain);
-    if (!fields.n)
-        return begin_file(options, 0, 0);
-    const int channels = options.positions_only ? 3 : 6;
-    validate_inputs(fields, channels);
-
-    const DeviceGuard device(options.device);
-    if (fields.on_device)
-        cuda_check(cudaStreamSynchronize(nullptr));
     const bool skip_positions = options.domain && options.eb_mode == EbMode::Abs;
-    const bool pipeline_input = !fields.on_device && channels == 6 && chunks > 1 &&
-                                options.streams == 1 && options.mode == Mode::Fast &&
-                                options.entropy == Entropy::Token && options.eb_mode == EbMode::Rel &&
-                                options.tile == 4096;
     const Extent measured = [&] {
-        if (pipeline_input)
-            return measure_host_extent(fields);
+        if (!fields.on_device)
+            return measure_host_extent(fields, skip_positions ? 3 : 0, channels);
         ExecutionStream stream;
         const StreamBinding binding(stream);
         return measure_extent(fields, options.chunk, skip_positions ? 3 : 0, channels);
@@ -724,7 +693,7 @@ std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
 
     const int concurrency = static_cast<int>(std::min<uint64_t>(options.streams, chunks));
     auto encode_file = [&](int workers, bool prefetch) {
-        auto file = begin_file(options, fields.n, static_cast<uint32_t>(chunks));
+        auto file = begin_file(options, fields.n, chunks);
         // Join any outstanding checksum before destroying the archive on error.
         PendingChunkCrc pending_crc;
         auto make_input = [&](size_t index) {
@@ -765,8 +734,9 @@ std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
             // The previous checksum can run during encoding, but must finish
             // before append_chunk can reallocate or modify the archive.
             pending_crc.finish(file);
-            append_chunk(file, static_cast<uint32_t>(i), static_cast<uint32_t>(chunks), chunk,
-                         prefetch && i + 1 < chunks ? &pending_crc : nullptr);
+            append_chunk(file, static_cast<uint32_t>(i), chunks, chunk,
+                         (prefetch || (host_pipeline && fields.on_device)) && i + 1 < chunks
+                             ? &pending_crc : nullptr);
             // Finish all input readers before the next iteration can reuse this slot.
             if (prefetch)
                 cuda_check(cudaStreamSynchronize(cuda_stream()));
@@ -774,7 +744,7 @@ std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
         return file;
     };
 
-    if (pipeline_input) {
+    if (host_pipeline && !fields.on_device) {
         try {
             return encode_file(1, true);
         } catch (const CudaError &error) {
@@ -785,6 +755,80 @@ std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
         }
     }
     return with_allocation_retry(concurrency, [&](int workers) { return encode_file(workers, false); });
+}
+
+bool can_keep_host_input(uint64_t rows, uint32_t chunks, int channels, const Options &options) {
+    size_t free_bytes, total_bytes;
+    detail::cuda_check(cudaMemGetInfo(&free_bytes, &total_bytes));
+    // Keep room for active chunks and HIGH's radix-sort workspace. The
+    // estimate screens out oversized snapshots before any transfer. Actual
+    // workspace can vary with the input, including the number of exceptions.
+    const unsigned workers = std::min<uint32_t>(options.streams, chunks);
+    const uint64_t active_rows = std::min(rows, uint64_t(workers) * options.chunk);
+    const uint64_t bytes_per_active_row = options.mode == Mode::High ? 64 : 32;
+    const uint64_t workspace = workers * (64ull << 20) + bytes_per_active_row * active_rows;
+    const size_t input_bytes_per_row = channels * sizeof(float);
+    return free_bytes > workspace && rows <= (free_bytes - workspace) / input_bytes_per_row;
+}
+
+} // namespace
+
+std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
+    using namespace detail;
+    if (options.store_order)
+        throw std::invalid_argument("HPZ compression uses codec order");
+    if (options.mode != Mode::High && options.mode != Mode::Fast)
+        throw std::invalid_argument("Unknown compression mode");
+    if (options.entropy != Entropy::Golomb && options.entropy != Entropy::Token)
+        throw std::invalid_argument("Unknown entropy mode");
+    if (options.mode == Mode::Fast && !supported_tile(options.tile))
+        throw std::invalid_argument("FAST tile size must be 1024, 2048, or 4096");
+    if (options.eb_mode != EbMode::Abs && options.eb_mode != EbMode::Rel && options.eb_mode != EbMode::RelMin)
+        throw std::invalid_argument("Unknown error-bound mode");
+    if (!std::isfinite(options.eps_pos) || options.eps_pos < 0 ||
+        (!options.positions_only && (!std::isfinite(options.eps_vel) || options.eps_vel < 0)))
+        throw std::invalid_argument("Particle error bounds must be finite and nonnegative");
+    if (options.chunk < min_chunk || options.chunk > max_chunk)
+        throw std::invalid_argument("Chunk size must be in [1048576, 268435456]");
+    const uint64_t chunks = fields.n / options.chunk + (fields.n % options.chunk != 0);
+    if (chunks > UINT32_MAX || fields.n > SIZE_MAX / sizeof(float))
+        throw std::invalid_argument("Particle count exceeds the supported range");
+
+    validate_stream_count(options.streams);
+    Extent domain;
+    if (options.domain)
+        apply_domain(domain, *options.domain);
+    if (!fields.n)
+        return begin_file(options, 0, 0);
+    const int channels = options.positions_only ? 3 : 6;
+    validate_inputs(fields, channels);
+
+    const DeviceGuard device(options.device);
+    if (fields.on_device)
+        cuda_check(cudaStreamSynchronize(nullptr));
+    const bool host_pipeline = !fields.on_device && channels == 6 && chunks > 1 &&
+                               options.streams == 1 && options.mode == Mode::Fast &&
+                               options.entropy == Entropy::Token && options.eb_mode == EbMode::Rel &&
+                               options.tile == 4096;
+    const auto chunk_count = static_cast<uint32_t>(chunks);
+    const bool needs_extent = !(channels == 3 && options.domain && options.eb_mode == EbMode::Abs);
+    if (!fields.on_device && needs_extent && can_keep_host_input(fields.n, chunk_count, channels, options)) {
+        try {
+            ExecutionStream stream;
+            const StreamBinding binding(stream);
+            const InputChunk input(fields, 0, static_cast<size_t>(fields.n), channels);
+            cuda_check(cudaStreamSynchronize(cuda_stream()));
+            const auto view = input.view();
+            const Fields resident{view.data[0], view.data[1], view.data[2],
+                                  view.data[3], view.data[4], view.data[5], fields.n, true};
+            return compress_input(resident, options, domain, chunk_count, channels, host_pipeline);
+        } catch (const CudaError &error) {
+            if (error.code != cudaErrorMemoryAllocation)
+                throw;
+            // Release the staged input before retrying with bounded chunk buffers.
+        }
+    }
+    return compress_input(fields, options, domain, chunk_count, channels, host_pipeline);
 }
 
 void decompress(const uint8_t *buf, size_t len, float *out[6], bool out_on_device) {
