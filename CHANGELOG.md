@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Join output preparation before committing a pending chunk checksum, including
+  when the next chunk is the last in the file.
+
 - Prepare large host output buffers in parallel while the GPU encodes data,
   and write compressed streams directly into the prepared storage.
 

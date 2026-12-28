@@ -45,6 +45,10 @@ target_link_libraries(hpz_cli PRIVATE hpz CUDA::cudart)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(hpz_output_tests tests/output.cpp)
+    target_link_libraries(hpz_output_tests PRIVATE hpz CUDA::cudart)
+    add_test(NAME hpz_output COMMAND hpz_output_tests)
+
     add_executable(hpz_tests tests/positions.cu)
     target_compile_features(hpz_tests PRIVATE cuda_std_17)
     target_link_libraries(hpz_tests PRIVATE hpz CUDA::cudart ZLIB::ZLIB)

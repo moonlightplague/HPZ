@@ -791,13 +791,9 @@ std::vector<uint8_t> compress_input(const Fields &fields, const Options &options
                 encode_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.entropy, preparation) :
                 encode_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.entropy, preparation);
         }, [&](size_t i, const Chunk &chunk) {
-            // The previous checksum can run during encoding, but must finish
-            // before append_chunk can reallocate or modify the archive.
-            pending_crc.finish(file);
             OutputPreparation *preparation = workers == 1 || i == 0 ? &output_preparation : nullptr;
             append_chunk(file, static_cast<uint32_t>(i), chunks, chunk,
-                         (prefetch || (host_pipeline && fields.on_device)) && i + 1 < chunks
-                             ? &pending_crc : nullptr, preparation);
+                         prefetch || (host_pipeline && fields.on_device) ? &pending_crc : nullptr, preparation);
             // Finish all input readers before the next iteration can reuse this slot.
             if (prefetch)
                 cuda_check(cudaStreamSynchronize(cuda_stream()));

@@ -504,9 +504,13 @@ void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, c
                   PendingChunkCrc *pending_crc, OutputPreparation *preparation) {
     const size_t expected_payload = payload_size(chunk);
     const size_t expected_header = chunk_header_bytes(chunk);
-    const bool prepared = preparation &&
-                          expected_payload <= std::numeric_limits<size_t>::max() - expected_header &&
-                          preparation->finish(expected_header + expected_payload);
+    if (expected_payload > std::numeric_limits<size_t>::max() - expected_header)
+        throw std::length_error("HPZ chunk is too large");
+    const bool prepared = preparation && preparation->finish(expected_header + expected_payload);
+    // Join the background resize before indexing the vector for the previous
+    // checksum. Finish reading its payload before the writer can reallocate.
+    if (pending_crc)
+        pending_crc->finish(file);
     const size_t start = prepared ? preparation->start_offset() : file.size();
     ArchiveWriter writer = prepared ? ArchiveWriter(file, start) : ArchiveWriter(file);
 
@@ -609,9 +613,10 @@ void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, c
     put(entry, chunk.n);
     const size_t entry_offset = file_header_size + size_t(index) * entry_size;
     const size_t crc_offset = entry_offset + entry.size();
-    put(entry, pending_crc ? uint32_t{} : checksum(file.data() + start, length));
+    const bool defer_crc = pending_crc && index + 1 < chunks;
+    put(entry, defer_crc ? uint32_t{} : checksum(file.data() + start, length));
     std::copy(entry.begin(), entry.end(), file.begin() + entry_offset);
-    if (pending_crc)
+    if (defer_crc)
         pending_crc->start(file.data() + start, length, crc_offset);
 }
 
