@@ -28,6 +28,17 @@ if(BUILD_TESTING)
     target_link_libraries(hpz_tests PRIVATE hpz CUDA::cudart ZLIB::ZLIB)
     add_test(NAME hpz_positions COMMAND hpz_tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/packed-k-v1.hpz")
     set_tests_properties(hpz_positions PROPERTIES SKIP_RETURN_CODE 77)
+
+    # GNU ld can intercept CUDA calls from the static library without
+    # introducing test hooks in the compressor.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT BUILD_SHARED_LIBS)
+        add_executable(hpz_transfer_tests tests/transfers.cpp)
+        target_link_libraries(hpz_transfer_tests PRIVATE hpz CUDA::cudart)
+        target_link_options(hpz_transfer_tests PRIVATE
+            "LINKER:--wrap=cudaMemcpyAsync" "LINKER:--wrap=cudaMemGetInfo" "LINKER:--wrap=cudaMallocAsync")
+        add_test(NAME hpz_transfers COMMAND hpz_transfer_tests)
+        set_tests_properties(hpz_transfers PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 endif()
 
 option(HPZ_BUILD_BENCHMARKS "Build the HACC benchmark with resident input and output" OFF)

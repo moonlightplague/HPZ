@@ -1,5 +1,8 @@
 # HPZ phase-two validation
 
+See the [single-upload comparison](single-upload.md) for host compression
+timings, transfer counts and memory use on HACC medium.
+
 The [three-dataset XYZ benchmark](xyz-suite.md) compares HPZ FAST, XnYGZip and
 GPZ on full HACC, HyperMillennium HM1 and EXAALT snapshots. It includes
 bitrate–PSNR, GPU throughput and host-to-host throughput plots. The earlier

@@ -56,11 +56,19 @@ position range measurement in absolute mode.
 
 The default chunk size is 33,554,432 particles. `--chunk` accepts 1,048,576 to
 268,435,456. Chunks share a global quantization grid and run on up to three CUDA
-streams by default. HPZ transfers fields directly between caller buffers and
-the GPU. Callers can supply pinned host arrays to allow asynchronous transfers.
-Set `--streams N` to change concurrency and
-`--device N` to select the GPU. HPZ retries with one stream if a parallel CUDA
-allocation fails.
+streams by default. Set `--streams N` to change concurrency and `--device N` to
+select the GPU. HPZ retries with one stream if a parallel CUDA allocation fails.
+
+When compression needs global ranges, six-field and HIGH XYZ host inputs
+that fit in half the currently free GPU memory are uploaded once and reused
+across all chunks. The remaining memory is available for encoder workspace.
+Larger inputs and FAST XYZ use a parallel CPU range scan and upload each
+chunk once. A failed GPU allocation can cause a retry with this streaming
+path. Pinned host arrays allow asynchronous transfers.
+
+For input already on the selected GPU, set `Fields::on_device = true` to
+reuse the caller's arrays for both passes. The compressed file is returned
+in host memory in all cases.
 
 ## Token entropy coding and verification statistics
 
