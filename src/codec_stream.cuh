@@ -7,6 +7,7 @@
 #include <thrust/iterator/transform_iterator.h>
 
 #include <algorithm>
+#include <type_traits>
 
 namespace hpz::detail {
 
@@ -14,15 +15,14 @@ struct WordCount {
     __host__ __device__ uint64_t operator()(uint32_t count) const { return count; }
 };
 
-template<class T, class Source>
-Stream encode_stream(Source source) {
+template<class T, class Source, class Select = std::nullptr_t>
+Stream encode_stream(Source source, Select select = nullptr) {
     if (!source.count)
         return {};
     const uint32_t blocks = superblocks(source.count);
     Stream stream;
-    stream.codes.resize(size_t(blocks) * codes_per_superblock);
-    stream.sizes.resize(blocks);
-    DeviceBuffer<uint8_t> codes(stream.codes.size());
+    const size_t code_count = size_t(blocks) * codes_per_superblock;
+    DeviceBuffer<uint8_t> codes(code_count);
     DeviceBuffer<uint16_t> sizes(blocks + 1);
     DeviceBuffer<uint64_t> offsets(blocks + 1);
 
@@ -36,6 +36,16 @@ Stream encode_stream(Source source) {
 
     uint64_t words;
     cuda_transfer(&words, offsets.get() + blocks, sizeof(words), cudaMemcpyDeviceToHost);
+    // Compare against the complete planned Golomb payload and selectors.
+    // Both formats have the same size-table overhead.
+    if constexpr (!std::is_same_v<Select, std::nullptr_t>) {
+        select(stream, code_count + words * sizeof(uint32_t));
+        if (stream.token)
+            return stream;
+    }
+
+    stream.codes.resize(code_count);
+    stream.sizes.resize(blocks);
     uint32_t *payload = stream.allocate_words(words);
     write_stream<T><<<blocks, superblock, 0, cuda_stream()>>>(source, codes.get(), offsets.get(), payload);
     cuda_check(cudaGetLastError());

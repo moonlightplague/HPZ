@@ -49,8 +49,9 @@ The Golomb-family coder selects Rice, Exp-Golomb, or fixed-width coding
 for groups of up to 32 values. On Ampere and newer GPUs, code selection uses
 native warp reductions for 32-bit sums and maximum symbol width. The default
 Token mode also tries canonical Huffman coding on HIGH position streams and
-K velocity gaps. The encoder keeps the smaller representation per stream
-after counting table bytes and padding.
+K velocity gaps. The encoder compares Token against the planned Golomb
+sizes, including selectors and word padding. When Token wins, the encoder
+writes only the Token stream and skips copying Golomb metadata to the host.
 Gap tables are conditioned on segment length. The decoder uses the file
 metadata to select the representation for each stream.
 

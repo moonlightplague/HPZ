@@ -105,18 +105,13 @@ std::vector<Exception> encode_exceptions(Channels<const float> input, const uint
 
 template<class Key>
 void encode_velocity(Chunk &chunk, const Key *keys, Axes<const float> input, const uint32_t *rows,
-                     Entropy entropy, VelocityPlans plan = {}, bool preflight = false) {
+                     Entropy entropy, VelocityPlans plan = {}) {
     if (chunk.scheme == Scheme::Multiset) {
         const bool token = entropy == Entropy::Token;
-        if (chunk.velocity.key_bits <= 32) {
-            encode_velocity_slices<Key, uint32_t>(chunk, keys, plan, token && preflight);
-            if (token && !preflight)
-                try_token_gaps<Key, uint32_t>(chunk, keys);
-        } else {
-            encode_velocity_slices<Key, uint64_t>(chunk, keys, plan, token && preflight);
-            if (token && !preflight)
-                try_token_gaps<Key, uint64_t>(chunk, keys);
-        }
+        if (chunk.velocity.key_bits <= 32)
+            encode_velocity_slices<Key, uint32_t>(chunk, keys, plan, token);
+        else
+            encode_velocity_slices<Key, uint64_t>(chunk, keys, plan, token);
     } else if (chunk.scheme == Scheme::Lorenzo) {
         encode_lorenzo(chunk, input, rows);
     }
@@ -159,7 +154,7 @@ Chunk encode_fast_chunk(Channels<const float> input, uint32_t n, Extent grid, Po
         slots.compact(chunk);
     }
 
-    encode_velocity(chunk, keys.get(), input.group(3), row_ids(), entropy, plan, true);
+    encode_velocity(chunk, keys.get(), input.group(3), row_ids(), entropy, plan);
     if (status & needs_exceptions)
         chunk.exceptions = encode_exceptions(input, masks->get(), row_ids(), n);
     return chunk;
@@ -207,11 +202,18 @@ Chunk encode_chunk(Channels<const float> input, uint32_t n, Extent grid, Positio
     const uint64_t mask = (1ull << position.bits) - 1;
     const CellDelta<Key> cell_values{keys.Alternate(), chunk.runs, mask};
     const CountMinusOne count_values{counts.get(), chunk.runs};
-    chunk.cells = encode_stream<uint64_t>(cell_values);
-    chunk.counts = encode_stream<uint32_t>(count_values);
+    auto select_token = [](auto values) {
+        return [values](Stream &stream, uint64_t budget) {
+            using Values = decltype(values);
+            try_token_stream<1>(stream, TokenInput<Values>{values, values.count, nullptr, nullptr}, budget);
+        };
+    };
     if (entropy == Entropy::Token) {
-        try_token_stream<1>(chunk.cells, TokenInput<CellDelta<Key>>{cell_values, chunk.runs, nullptr, nullptr});
-        try_token_stream<1>(chunk.counts, TokenInput<CountMinusOne>{count_values, chunk.runs, nullptr, nullptr});
+        chunk.cells = encode_stream<uint64_t>(cell_values, select_token(cell_values));
+        chunk.counts = encode_stream<uint32_t>(count_values, select_token(count_values));
+    } else {
+        chunk.cells = encode_stream<uint64_t>(cell_values);
+        chunk.counts = encode_stream<uint32_t>(count_values);
     }
 
     encode_velocity(chunk, keys.Current(), input.group(3), rows.Current(), entropy);

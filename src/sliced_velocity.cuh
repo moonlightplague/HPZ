@@ -235,7 +235,7 @@ write_velocity_slices(const Key *keys, uint32_t n, VelocityParams params, const 
 }
 
 template<class Key, class Gap>
-void try_token_gaps(Chunk &chunk, const Key *keys, uint64_t budget = UINT64_MAX);
+void try_token_gaps(Chunk &chunk, const Key *keys, uint64_t budget);
 
 // With preflight, Token gaps are tried against the planned Golomb size first,
 // and the Golomb Gap stream is written only when Token does not replace it.

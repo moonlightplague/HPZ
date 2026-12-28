@@ -1,3 +1,4 @@
+#include "../src/codec_stream.cuh"
 #include "../src/compression_pool.hpp"
 #include "../src/golomb.cuh"
 #include "../src/hilbert.cuh"
@@ -154,6 +155,33 @@ void token_code_roundtrip() {
         decode_token_stream(stream, n, gap_token_contexts, slice_sizes.get(), device_contexts.get(),
                             destination.get(), error.get());
     });
+}
+
+void token_preflight_matches_written_golomb() {
+    constexpr uint32_t n = 4 * superblock + 37;
+    for (const uint32_t value : {0u, 3u}) {
+        std::vector<uint32_t> data(n, value);
+        const DeviceBuffer<uint32_t> device(n);
+        device.upload(data.data(), n);
+        const ArraySource<uint32_t> source{device.get(), n};
+        const TokenInput<ArraySource<uint32_t>> input{source, n, nullptr, nullptr};
+        auto written = encode_stream<uint32_t>(source);
+        const uint64_t golomb_bytes = written.codes.size() + written.word_count * sizeof(uint32_t);
+        try_token_stream<1>(written, input);
+
+        auto preflight = encode_stream<uint32_t>(source, [&](Stream &stream, uint64_t budget) {
+            check(budget == golomb_bytes, "Token preflight must count the Golomb selectors");
+            try_token_stream<1>(stream, input, budget);
+        });
+        check(written.token == (value == 3) && preflight.token == written.token,
+              "Token preflight must retain the winning coder");
+        check(preflight.codes == written.codes && preflight.sizes == written.sizes &&
+              preflight.word_count == written.word_count, "Token preflight metadata differs");
+        std::vector<uint32_t> a(written.word_count), b(preflight.word_count);
+        written.encoded->download(a.data(), a.size());
+        preflight.encoded->download(b.data(), b.size());
+        check(a == b, "Token preflight payload differs");
+    }
 }
 
 hpz::Options position_options() {
@@ -660,6 +688,7 @@ int main(int argc, char **argv) {
         test_coder<uint32_t>();
         test_coder<uint64_t>();
         token_code_roundtrip();
+        token_preflight_matches_written_golomb();
         positions_roundtrip(hpz::EbMode::Abs, 0.25, false);
         positions_roundtrip(hpz::EbMode::Abs, 0.001, false);
         positions_roundtrip(hpz::EbMode::Rel, 0.0001, true);
