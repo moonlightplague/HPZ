@@ -1,8 +1,9 @@
 # HPZ phase-two validation
 
-The [HACC XYZ comparison](hacc-xyz-comparison.md) plots bitrate against PSNR
-and compares GPU and total in-memory compression throughput for XnYGZip, GPZ
-and HPZ.
+The [three-dataset XYZ benchmark](xyz-suite.md) compares HPZ FAST, XnYGZip and
+GPZ on full HACC, HyperMillennium HM1 and EXAALT snapshots. It includes
+bitrate–PSNR, GPU throughput and host-to-host throughput plots. The earlier
+[HACC XYZ comparison](hacc-xyz-comparison.md) also covers HPZ HIGH.
 
 Token mode raised the HIGH compression ratio on the full SDRBench HACC medium
 snapshot from **16.5273× to 17.2115×** at per-field relative bound `1e-3`. That
@@ -208,7 +209,7 @@ bin.
 
 ```sh
 c++ -O3 -std=c++17 -fopenmp benchmarks/halo_catalog.cpp -o halo_catalog
-build/hpz -x -i HM1 -o hm1.hpz -m rel -e 1e-4 --entropy token
+build/hpz -x -i HM1 -o hm1.hpz --high -m rel -e 1e-4 --entropy token
 build/hpz -d -i hm1.hpz -o hm1-decoded -v HM1
 for snapshot in HM1 hm1-decoded; do
   OMP_NUM_THREADS=12 ./halo_catalog "$snapshot" "$snapshot-masses.txt" \

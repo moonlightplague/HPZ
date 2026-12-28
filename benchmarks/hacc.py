@@ -67,6 +67,8 @@ def measure(args, source, n, case, mode, entropy, work):
         compress.append("--pos-only")
     if mode == "fast":
         compress += ["--fast", "--tile", str(args.tile)]
+    else:
+        compress.append("--high")
     decompress = [args.hpz, "-d", "-i", encoded, "-o", decoded, *common]
 
     compression, decompression = [], []

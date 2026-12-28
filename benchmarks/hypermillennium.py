@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export a native HyperMillennium cfg/dat snapshot as six HPZ float32 fields."""
+"""Export a native HyperMillennium cfg/dat snapshot as HPZ float32 fields."""
 
 import argparse
 from contextlib import ExitStack
@@ -47,12 +47,12 @@ def read_snapshot(config):
     }
 
 
-def export_fields(partitions, output, metadata):
+def export_fields(partitions, output, metadata, fields=FIELDS):
     box_int = metadata["box_int"]
     scale = metadata["box_mpc_h"] / box_int
     max_rounding = [0.0, 0.0, 0.0]
     with ExitStack() as stack:
-        streams = [stack.enter_context((output / f"{field}.f32").open("wb")) for field in FIELDS]
+        streams = [stack.enter_context((output / f"{field}.f32").open("wb")) for field in fields]
         for path, count in partitions:
             if not count:
                 continue
@@ -76,8 +76,9 @@ def export_fields(partitions, output, metadata):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path, help="any cfg_<snapshot>.<rank> from the full snapshot")
-    parser.add_argument("output", type=Path, help="new directory for the six raw HPZ fields")
+    parser.add_argument("output", type=Path, help="new directory for raw HPZ fields")
     parser.add_argument("--box-int", type=int, required=True, help="periodic box length in native integer units")
+    parser.add_argument("--positions-only", action="store_true", help="export only xx, yy and zz")
     args = parser.parse_args()
     if not args.config.is_file() or not args.config.name.startswith("cfg_") or "." not in args.config.name:
         parser.error("Pass a native cfg_<snapshot>.<rank> file")
@@ -88,10 +89,12 @@ def main():
     stem, partitions, metadata = read_snapshot(args.config)
     metadata.update(snapshot=stem, nonempty_partitions=sum(count > 0 for _, count in partitions),
                     box_int=args.box_int)
+    fields = FIELDS[:3] if args.positions_only else FIELDS
+    metadata["fields"] = fields
     with tempfile.TemporaryDirectory(prefix="hpz-hm-", dir=args.output.parent) as directory:
         staging = Path(directory) / "fields"
         staging.mkdir()
-        metadata["position_export_max_rounding_mpc_h"] = export_fields(partitions, staging, metadata)
+        metadata["position_export_max_rounding_mpc_h"] = export_fields(partitions, staging, metadata, fields)
         (staging / "snapshot.json").write_text(json.dumps(metadata, indent=2, allow_nan=False) + "\n")
         staging.rename(args.output)
 

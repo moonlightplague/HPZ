@@ -91,6 +91,8 @@ void test_coder() {
     std::fill_n(input.data() + 3 * warp_size, warp_size, T(1) << (sizeof(T) * 8 - 1));
     std::fill_n(input.data() + 4 * warp_size, warp_size, T(15));
     input[6 * warp_size - 1] = 1 << 20;
+    std::fill_n(input.data() + 6 * warp_size, warp_size, (T(1) << 27) - 1);
+    std::fill_n(input.data() + 7 * warp_size, warp_size, T(1) << 27);
     for (size_t i = superblock; i < 2 * superblock; ++i)
         input[i] = max_value - static_cast<T>(i);
     input.back() = 13;
@@ -176,6 +178,8 @@ void positions_roundtrip(hpz::EbMode mode, double eps, bool on_device) {
         fields = {dx.get(), dy.get(), dz.get(), nullptr, nullptr, nullptr, n, true};
     }
     auto options = position_options();
+    options.mode = hpz::Mode::High;
+    options.entropy = hpz::Entropy::Golomb;
     options.eb_mode = mode;
     options.eps_pos = eps;
     const auto file = hpz::compress(fields, options);
@@ -274,10 +278,9 @@ void six_field_roundtrip(float scale, double position_bound, bool lorenzo, bool 
         encoder_input = {fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], n, true};
     }
     hpz::Options options;
-    if (tile) {
-        options.mode = hpz::Mode::Fast;
+    options.mode = tile ? hpz::Mode::Fast : hpz::Mode::High;
+    if (tile)
         options.tile = tile;
-    }
     options.eb_mode = hpz::EbMode::Abs;
     options.eps_pos = position_bound;
     options.eps_vel = 0.25;
@@ -445,7 +448,6 @@ void fast_positions() {
     }
     const hpz::Fields input{x.data(), y.data(), z.data(), nullptr, nullptr, nullptr, n};
     auto options = position_options();
-    options.mode = hpz::Mode::Fast;
     options.eb_mode = hpz::EbMode::Abs;
 
     std::vector<float> ox(n), oy(n), oz(n);
@@ -474,6 +476,52 @@ void fast_positions() {
     }
     options.tile = 1536;
     rejects([&] { hpz::compress(input, options); });
+}
+
+void fast_xyz_ranges() {
+    // Include identical tiles, varying digits separated by constant digits,
+    // signed zeros and a tail. The extrema fall in different host partitions.
+    constexpr size_t n = min_chunk + 37;
+    std::vector<float> x(n), y(n), z(n, -0.0f);
+    for (size_t i = superblock; i < n; ++i) {
+        x[i] = static_cast<float>(int(i % 5) - 2);
+        y[i] = static_cast<float>(i % 17);
+    }
+    x[superblock] = -128;
+    x.back() = 128;
+    z.back() = 0.0f;
+    const hpz::Fields host{x.data(), y.data(), z.data(), nullptr, nullptr, nullptr, n};
+    DeviceBuffer<float> dx(n), dy(n), dz(n);
+    dx.upload(x.data(), n);
+    dy.upload(y.data(), n);
+    dz.upload(z.data(), n);
+    const hpz::Fields device{dx.get(), dy.get(), dz.get(), nullptr, nullptr, nullptr, n, true};
+    auto options = position_options();
+    options.mode = hpz::Mode::Fast;
+    options.tile = superblock;
+    std::vector<float> decoded(3 * n);
+    float *out[6]{decoded.data(), decoded.data() + n, decoded.data() + 2 * n};
+    for (double eps : {1e-2, 1e-3, 1e-4, 1e-5}) {
+        options.eps_pos = eps;
+        const auto file = hpz::compress(host, options);
+        check(file == hpz::compress(device, options), "FAST XYZ host and device range equivalence");
+        hpz::decompress_verified(file.data(), file.size(), host, out);
+    }
+
+    // A failed first candidate must trigger a full retry, including raw
+    // patches, even if the other tiles were successfully encoded.
+    options.eps_pos = 0;
+    const hpz::Fields prefix{x.data(), y.data(), z.data(), nullptr, nullptr, nullptr, superblock + 1};
+    const auto file = hpz::compress(prefix, options);
+    hpz::decompress_verified(file.data(), file.size(), prefix, out);
+    y.back() = std::numeric_limits<float>::quiet_NaN();
+    rejects([&] { hpz::compress(host, options); });
+    options.eb_mode = hpz::EbMode::Abs;
+    options.eps_pos = 0.25;
+    options.domain = {-128, 128, 0, 16, 0, 0};
+    rejects([&] { hpz::compress(host, options); });
+    y.back() = 17;
+    rejects([&] { hpz::compress(host, options); });
 }
 
 void edge_cases() {
@@ -531,6 +579,7 @@ int main(int argc, char **argv) {
         lossless_exceptions();
         lossless_exceptions(hpz::Mode::Fast);
         fast_positions();
+        fast_xyz_ranges();
         six_field_roundtrip(1.0f, 0.25, false, false, 1024);
         six_field_roundtrip(256.0f, 0.001, true, false, 1024);
         if (argc > 1)

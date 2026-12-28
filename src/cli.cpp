@@ -27,8 +27,9 @@ constexpr const char *field_names[] = {"xx.f32", "yy.f32", "zz.f32", "vx.f32", "
 
 void usage(std::ostream &out) {
     out << "hpz -x -i INPUT -o FILE [-m abs|rel|rel-min] [-e BOUND] [-E VELOCITY_BOUND] [--entropy golomb|token]\n"
-           "       [--pos-only] [--fast [--tile SIZE]] [--chunk PARTICLES] [--domain LO,HI,LO,HI,LO,HI] [--device N] [--streams N]\n"
+           "       [--pos-only] [--fast|--high] [--tile SIZE] [--chunk PARTICLES] [--domain LO,HI,LO,HI,LO,HI] [--device N] [--streams N]\n"
            "hpz -d -i FILE -o DIRECTORY [-v ORIGINAL [--stats FILE]] [--device N] [--streams N]\n"
+           "Compression defaults to FAST mode. Use --high for chunk-wide sorting. --tile applies to FAST mode.\n"
            "Input is a directory of float32 fields or an interleaved float32 file.\n"
            "Interleaved records contain XYZ VX VY VZ, or XYZ with --pos-only.\n";
 }
@@ -180,9 +181,9 @@ Command parse(int argc, char **argv) {
                 command.options.entropy = hpz::Entropy::Token;
             else
                 throw std::invalid_argument("Entropy mode must be golomb or token");
-        } else if (arg == "--fast") {
+        } else if (arg == "--fast" || arg == "--high") {
             command.encoding_options = true;
-            command.options.mode = hpz::Mode::Fast;
+            command.options.mode = arg == "--high" ? hpz::Mode::High : hpz::Mode::Fast;
         } else if (arg == "--tile") {
             command.encoding_options = true;
             command.tile_selected = true;
@@ -208,7 +209,7 @@ Command parse(int argc, char **argv) {
     if (command.velocity_bound && command.options.positions_only)
         throw std::invalid_argument("-E requires velocity fields");
     if (command.tile_selected && command.options.mode != hpz::Mode::Fast)
-        throw std::invalid_argument("--tile requires --fast");
+        throw std::invalid_argument("--tile requires FAST mode");
     command.options.eps_vel = command.velocity_bound.value_or(command.options.eps_pos);
     return command;
 }
