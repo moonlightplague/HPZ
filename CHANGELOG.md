@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Use the portable range scan in ThreadSanitizer builds to avoid calling
+  instrumentation during GCC CPU dispatch before the runtime initializes.
+
 - Benchmark the public compression API by default. Allow explicit CLI pool
   reuse and record the entry point and requested threshold in each result.
 

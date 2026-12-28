@@ -24,7 +24,9 @@ using OrderedExtent = std::array<OrderedRange, 6>;
 
 // Let GCC vectorize unsigned min/max with AVX2 on supported CPUs while
 // retaining a baseline implementation for older hosts.
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 7 && defined(__x86_64__) && defined(__GLIBC__)
+// GCC's instrumented resolver can run before ThreadSanitizer initializes.
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 7 && defined(__x86_64__) && \
+    defined(__GLIBC__) && !defined(__SANITIZE_THREAD__)
 __attribute__((target_clones("avx2", "default")))
 #endif
 OrderedRange field_extent(const float *values, uint64_t count) {
