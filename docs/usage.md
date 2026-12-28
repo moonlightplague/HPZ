@@ -23,19 +23,18 @@ build/hpz -d -i positions.hpz -o decoded-positions
 
 ## Compression modes
 
-FAST is the default compression mode. The CLI also accepts `--fast` to select
-it explicitly. The default tile size is 4096 particles. Use `--tile 1024`,
-`--tile 2048`, or `--tile 4096` to adjust it. FAST decoding and `-v` verification
-use the stored tile order.
+Compression defaults to FAST with Token entropy. Use `--fast` to select
+FAST explicitly. The default tile size is 4096 particles, and `--tile 1024`,
+`--tile 2048` and `--tile 4096` select supported sizes. FAST decoding and
+`-v` verification use the stored tile order.
 
-For positions-only throughput, use `--pos-only --tile 1024` or set
-`Options::positions_only = true` and `tile = 1024`.
-This selects the specialized CUDA encoder. With host input, positions-only
-FAST measures ranges on the CPU with up to 16 threads and uploads the
-positions once. Device input keeps the range scan on the GPU.
+Use `--pos-only --tile 1024` or set `Options::positions_only = true` and
+`Options::tile = 1024` to enable the specialized XYZ encoder on regular grids.
 
-Use `--high` or set `Options::mode = hpz::Mode::High` to sort each chunk as a
-whole. This gives smaller files on [HACC XYZ](../benchmarks/hacc-xyz-comparison.md).
+Use `--high` or `Options::mode = hpz::Mode::High` for chunk-wide sorting.
+This gives smaller files on [HACC XYZ](../benchmarks/hacc-xyz-comparison.md).
+Use `--entropy golomb` or `Options::entropy = hpz::Entropy::Golomb` to select
+the Golomb-family coder.
 
 ```sh
 build/hpz -x -i path/to/hacc-positions -o fast.hpz --pos-only --tile 1024 -m rel -e 1e-3
@@ -59,12 +58,54 @@ The default chunk size is 33,554,432 particles. `--chunk` accepts 1,048,576 to
 streams by default. Set `--streams N` to change concurrency and `--device N` to
 select the GPU. HPZ retries with one stream if a parallel CUDA allocation fails.
 
-When compression needs global ranges, six-field and HIGH XYZ host inputs
-that fit in half the currently free GPU memory are uploaded once and reused
-across all chunks. The remaining memory is available for encoder workspace.
-Larger inputs and FAST XYZ use a parallel CPU range scan and upload each
-chunk once. A failed GPU allocation can cause a retry with this streaming
-path. Pinned host arrays allow asynchronous transfers.
+HPZ transfers fields directly between caller buffers and the GPU.
+Pinned host arrays allow asynchronous transfers.
+
+### CUDA memory pool reuse
+
+For six-field FAST Token compression with 4096-particle tiles and one
+effective worker, the CLI raises the CUDA memory pool release threshold
+during compression and restores the previous value on exit from the call.
+This applies with `--streams 1` and when the input fits in a single chunk.
+For a nonempty input, let `n` be the lesser of the input and chunk particle
+counts. The CLI targets the largest of 32 MiB, 16 bytes times `n`, and
+32 bytes times `n` capped at 128 MiB. It rounds up to a multiple of 32 MiB
+and preserves a higher threshold already set by CUDA or the caller.
+
+The release threshold affects how much idle memory CUDA tries to retain
+across synchronization points. Active allocations can exceed it. The
+library C++ API uses the caller's pool configuration.
+
+### Host input pipeline
+
+When the input fields and encoder workspace fit in device memory, HPZ normally
+uploads the fields once, computes global bounds on the GPU, and encodes from
+those device buffers.
+Device input uses its existing buffers directly. A fixed position domain
+with an absolute error bound lets HPZ skip the position range scan.
+
+FAST XYZ with multiple streams and more chunks than workers prefers to
+stream the input even when the whole snapshot fits. If the active buffers
+and workspace fit, HPZ reduces the first chunk on the GPU while the CPU
+scans the remaining rows. Encoding reuses the first upload and overlaps
+later uploads with encoding. Larger six-field inputs can use the same split
+scan when all six ranges are needed and at least two full chunks are present.
+HPZ merges the extrema before computing a single quantization grid for all chunks.
+
+If the slots do not fit the estimate, or only some ranges are needed,
+HPZ scans the required fields on the CPU before streaming the chunks.
+Large host scans partition rows across up to 16 workers. GCC builds on x86-64
+with glibc can select an AVX2 scan at runtime on supported processors.
+
+With `--fast --entropy token -m rel --tile 4096 --streams 1`
+and a split range scan, HPZ prefetches the next chunk
+during encoding and overlaps CRC32 with the next chunk's encoding. The
+prefetch buffer needs up to 24 bytes per configured chunk particle.
+
+HPZ checks available device memory before staging the full input. If a CUDA
+allocation still fails, it releases the staged buffer before retrying via
+the host scan and chunk uploads. An allocation retry can cause additional
+transfers. The C++ API uses the same policy.
 
 For input already on the selected GPU, set `Fields::on_device = true` to
 reuse the caller's arrays for both passes. The compressed file is returned

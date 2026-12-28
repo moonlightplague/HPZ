@@ -23,13 +23,20 @@ Morton code alone. Sorting groups particles by cell and orders their
 velocities within the cell. HPZ run-length encodes the positions as cell
 deltas and run counts.
 
-- **FAST**, the default, sorts tiles independently within each chunk. The
-  FAST tile kernel fuses quantization, sorting, position encoding, and planning
-  for K-scheme velocity slices before stream compaction.
+- **FAST**, the default, sorts tiles independently within each chunk. Its
+  tile kernel combines quantization, sorting and position encoding. It also
+  plans K-scheme velocity slices except for 4,096-row tiles with 64-bit keys.
 - **HIGH** radix-sorts all particles in each chunk.
 
-For 1,024-point positions-only tiles, a CUDA block ranks four Morton keys
-per thread in six-bit radix passes. It writes the sorted keys directly to
+For those 4,096-row K tiles, 512 threads rank eight keys each in six-bit
+radix passes. The rank and position stages share scratch space. A separate
+kernel plans velocity slices from the sorted keys, so the sorter does not
+need velocity scratch. If a value needs a lossless patch, the encoder
+retries with the row-tracking sort and still plans the slices separately.
+
+For 1,024-point positions-only tiles whose grid span and reciprocal steps
+fit in float, a CUDA block ranks four Morton keys per thread in six-bit
+radix passes. It writes the sorted keys directly to
 the shared array used to find runs. The block checks the initial cell
 against each coordinate bound. If any point needs a correction, HPZ retries
 the chunk with the general encoder, which tracks original rows and handles
@@ -49,12 +56,20 @@ sort so it can gather the velocities in codec order.
 
 ## Entropy coding
 
-The default Golomb-family coder selects Rice, Exp-Golomb, or fixed-width
-coding for groups of up to 32 values. Token mode tries canonical Huffman
-coding on HIGH position streams and K velocity gaps. The encoder keeps the
-smaller representation per stream after counting table bytes and padding.
+The Golomb-family coder selects Rice, Exp-Golomb, or fixed-width coding
+for groups of up to 32 values. On Ampere and newer GPUs, code selection uses
+native warp reductions for 32-bit sums and maximum symbol width. The default
+Token mode also tries canonical Huffman coding on HIGH position streams and
+K velocity gaps. The encoder compares Token against the planned Golomb
+sizes, including selectors and word padding. When Token wins, the encoder
+writes only the Token stream and skips copying Golomb metadata to the host.
 Gap tables are conditioned on segment length. The decoder uses the file
 metadata to select the representation for each stream.
+
+For FAST positions and Golomb-coded K slices, the GPU writes the selectors,
+size table and payload into one allocation per stream in file order. Up to
+three leading bytes align the payload. A single download skips those bytes
+and writes the stream directly into the archive.
 
 ## HPZ v1 record layouts
 

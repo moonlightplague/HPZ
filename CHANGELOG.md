@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- Record the full HACC resident benchmark matrix and add a runner that checks
+  entry points, pool targets and compressed sizes across configurations.
+
+- Use the portable range scan in ThreadSanitizer builds to avoid calling
+  instrumentation during GCC CPU dispatch before the runtime initializes.
+
+- Benchmark the public compression API by default. Allow explicit CLI pool
+  reuse and record the entry point and requested threshold in each result.
+
+- Overlap FAST XYZ range measurement with the first upload on multi-stream
+  inputs larger than one batch. Partition large CPU scans across rows and
+  restore GCC vectorization without the OpenMP dependency.
+
+- Join output preparation before committing a pending chunk checksum, including
+  when the next chunk is the last in the file.
+
+- Prepare large host output buffers in parallel while the GPU encodes data,
+  and write compressed streams directly into the prepared storage.
+
+- Enable libdeflate CRC32 on Linux when only its runtime library is installed,
+  and report the selected CRC32 implementation during CMake configuration.
+
+- Select Token coding before writing HIGH position and velocity-gap streams,
+  avoiding the Golomb writes and metadata transfers when Token wins.
+- Parallelize large six-field host range scans by partitioning the input rows.
+
+- Specialize 1024-particle FAST XYZ tiles for regular grids and accelerate
+  Golomb code selection with native warp reductions on Ampere and newer GPUs.
+
+- Default compression to FAST and Token. Select HIGH with `--high` and
+  Golomb coding with `--entropy golomb`.
+
 - Record HACC single-upload timings, copy counts and output equivalence for FAST and HIGH.
 - Upload host fields once for compression. Reuse GPU input across range
   reduction and encoding, or scan on the CPU before streaming large inputs.

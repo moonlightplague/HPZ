@@ -1,4 +1,4 @@
-#include "hpz/hpz.hpp"
+#include "compression_pool.hpp"
 
 #include <cuda_runtime_api.h>
 #include <fcntl.h>
@@ -29,7 +29,8 @@ void usage(std::ostream &out) {
     out << "hpz -x -i INPUT -o FILE [-m abs|rel|rel-min] [-e BOUND] [-E VELOCITY_BOUND] [--entropy golomb|token]\n"
            "       [--pos-only] [--fast|--high] [--tile SIZE] [--chunk PARTICLES] [--domain LO,HI,LO,HI,LO,HI] [--device N] [--streams N]\n"
            "hpz -d -i FILE -o DIRECTORY [-v ORIGINAL [--stats FILE]] [--device N] [--streams N]\n"
-           "Compression defaults to FAST mode. Use --high for chunk-wide sorting. --tile applies to FAST mode.\n"
+           "Compression defaults to FAST with Token entropy. Use --high for chunk-wide sorting.\n"
+           "--tile applies to FAST mode. Use --entropy golomb to select Golomb.\n"
            "Input is a directory of float32 fields or an interleaved float32 file.\n"
            "Interleaved records contain XYZ VX VY VZ, or XYZ with --pos-only.\n";
 }
@@ -262,7 +263,7 @@ void compress_particles(const Command &command) {
 
     const ParticleInput source(command.input, options.positions_only);
     const hpz::Fields fields = source.view();
-    const auto file = hpz::compress(fields, options);
+    const auto file = hpz::detail::compress_with_pool_reuse(fields, options);
     write_file(command.output, file.data(), file.size());
     const int channels = options.positions_only ? 3 : 6;
     const double raw_bytes = double(fields.n) * (channels * sizeof(float));

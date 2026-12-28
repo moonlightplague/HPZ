@@ -1,4 +1,4 @@
-#include "../src/cuda_util.cuh"
+#include "../src/compression_pool.hpp"
 #include "hpz/hpz.hpp"
 
 #include <cuda_profiler_api.h>
@@ -76,9 +76,9 @@ hpz::Options parse_mode(char **argv) {
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc < 8 || argc > 12) {
+    if (argc < 8 || argc > 13) {
         std::cerr << "hpz_bench DATASET ROWS FIELDS abs|rel|rel-min EPS high|fast golomb|token "
-                     "[DEVICE] [REPEATS] [device|host] [STREAMS]\n";
+                     "[DEVICE] [REPEATS] [device|host] [STREAMS] [api|cli]\n";
         return 1;
     }
     try {
@@ -96,7 +96,11 @@ int main(int argc, char **argv) {
         hpz::Options options = parse_mode(argv);
         options.device = device;
         options.positions_only = channels == 3;
-        options.streams = argc == 12 ? std::stoi(argv[11]) : (on_device ? 1 : 3);
+        options.streams = argc >= 12 ? std::stoi(argv[11]) : (on_device ? 1 : 3);
+        const std::string entry = argc == 13 ? argv[12] : "api";
+        if (entry != "api" && entry != "cli")
+            throw std::invalid_argument("Compression entry point must be api or cli");
+        const auto compress = entry == "api" ? hpz::compress : hpz::detail::compress_with_pool_reuse;
         cuda_check(cudaSetDevice(device));
 
         const char *names[] = {"xx.f32", "yy.f32", "zz.f32", "vx.f32", "vy.f32", "vz.f32"};
@@ -126,7 +130,7 @@ int main(int argc, char **argv) {
 
         const hpz::Fields fields{in[0], in[1], in[2], in[3], in[4], in[5], n, on_device};
         {
-            const auto warm = hpz::compress(fields, options);
+            const auto warm = compress(fields, options);
             hpz::decompress(warm.data(), warm.size(), out, on_device, options.streams);
         }
 
@@ -136,13 +140,15 @@ int main(int argc, char **argv) {
         cuda_check(cudaProfilerStart());
         std::cout << "{\"particles\":" << n << ",\"raw_bytes\":" << n * channels * sizeof(float)
                   << ",\"location\":\"" << location << "\",\"streams\":" << options.streams
+                  << ",\"entry_point\":\"" << entry << "\",\"pool_target_bytes\":"
+                  << (entry == "cli" ? hpz::detail::cli_pool_threshold(fields, options) : 0)
                   << ",\"timing\":\"" << (on_device ? "cuda_event_api_span" : "host_end_to_end") << "\",\"samples\":[";
         for (int sample = 0; sample < repeats; ++sample) {
             benchmark_compress<<<1, 1>>>();
             before.record();
             const double compress_start_cpu = process_ms();
             const auto start = Clock::now();
-            const auto encoded = hpz::compress(fields, options);
+            const auto encoded = compress(fields, options);
             const auto compressed = Clock::now();
             const double compress_cpu = process_ms() - compress_start_cpu;
             after.record();
