@@ -174,9 +174,7 @@ plan_velocity_slices(const Key *keys, uint32_t n, VelocityParams params, Velocit
 }
 
 struct SlicedStreams {
-    uint8_t *codes[4];
-    uint32_t *words[4];
-    uint16_t *sizes;
+    PackedStream data[4];
 };
 
 template<class T>
@@ -215,22 +213,22 @@ write_velocity_slices(const Key *keys, uint32_t n, VelocityParams params, const 
     const uint32_t segments = make_velocity_symbols(keys + start, valid, params, symbols);
     const SliceLayout begin = offsets[sb];
     const SliceLayout end = offsets[sb + 1];
-    // Emit the four v1 size tables in stream order while the prefix
-    // differences are already available. Each slice has at most 2048 words.
+    // Token gaps have their own size table.
     if (threadIdx.x == 0) {
 #pragma unroll
         for (int j = 0; j < 4; ++j)
-            output.sizes[j * gridDim.x + sb] = static_cast<uint16_t>(end.words[j] - begin.words[j]);
+            if (j != 3 || !token_gaps)
+                output.data[j].sizes[sb] = static_cast<uint16_t>(end.words[j] - begin.words[j]);
     }
     const uint8_t *block_codes = codes + sb * 4 * codes_per_superblock;
     for (int axis = 0; axis < 3; ++axis) {
         write_velocity_slice(symbols.first[axis], segments, block_codes + axis * codes_per_superblock,
-                             output.codes[axis], begin.counts.first_codes, output.words[axis],
+                             output.data[axis].codes, begin.counts.first_codes, output.data[axis].words,
                              begin.words[axis], end.words[axis] - begin.words[axis], words, scan);
     }
     if (!token_gaps)
         write_velocity_slice(symbols.gaps, valid - segments, block_codes + 3 * codes_per_superblock,
-                             output.codes[3], begin.counts.gap_codes, output.words[3],
+                             output.data[3].codes, begin.counts.gap_codes, output.data[3].words,
                              begin.words[3], end.words[3] - begin.words[3], words, scan);
 }
 
@@ -257,35 +255,14 @@ void encode_velocity_slices(Chunk &chunk, const Key *keys, VelocityPlans plan = 
         try_token_gaps<Key, Gap>(chunk, keys, uint64_t(total.counts.gap_codes) + 4 * total.words[3]);
     const bool token_gaps = chunk.gaps.token;
 
-    const uint32_t code_count[] = {total.counts.first_codes, total.counts.first_codes,
-                                  total.counts.first_codes, total.counts.gap_codes};
-    DeviceBuffer<uint8_t> codes0(code_count[0]), codes1(code_count[1]), codes2(code_count[2]),
-                          codes3(token_gaps ? 0 : code_count[3]);
-    Stream *streams[] = {&chunk.residuals[0], &chunk.residuals[1], &chunk.residuals[2], &chunk.gaps};
-    const DeviceBuffer<uint8_t> *codes[] = {&codes0, &codes1, &codes2, &codes3};
-    DeviceBuffer<uint16_t> sizes(4 * blocks);
     SlicedStreams view{};
-    view.sizes = sizes.get();
-    for (int j = 0; j < 4; ++j) {
-        if (j == 3 && token_gaps)
-            continue;
-        view.codes[j] = codes[j]->get();
-        view.words[j] = streams[j]->allocate_words(total.words[j]);
-    }
+    for (int j = 0; j < 3; ++j)
+        view.data[j] = chunk.residuals[j].allocate_packed(total.counts.first_codes, blocks, total.words[j]);
+    if (!token_gaps)
+        view.data[3] = chunk.gaps.allocate_packed(total.counts.gap_codes, blocks, total.words[3]);
     write_velocity_slices<Key, Gap><<<blocks, slice_threads, 0, cuda_stream()>>>(keys, chunk.n, chunk.velocity,
                                                             plan.codes, offsets.get(), view, token_gaps);
     cuda_check(cudaGetLastError());
-
-    for (int j = 0; j < 4; ++j) {
-        Stream &stream = *streams[j];
-        if (j == 3 && token_gaps)
-            continue;
-        stream.codes.resize(code_count[j]);
-        codes[j]->download(stream.codes.data(), code_count[j]);
-        stream.sizes.resize(blocks);
-        cuda_transfer(stream.sizes.data(), sizes.get() + j * blocks, blocks * sizeof(uint16_t),
-                      cudaMemcpyDeviceToHost);
-    }
 }
 
 __device__ inline uint32_t segment_bits(RunStarts starts, uint32_t block, uint32_t word, uint32_t valid) {

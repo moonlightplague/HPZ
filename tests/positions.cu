@@ -644,6 +644,36 @@ void fast_xyz_ranges() {
     rejects([&] { hpz::compress(host, options); });
 }
 
+void fast_joint_tiles() {
+    // Include repeated keys, a complete tile and a partial final warp.
+    constexpr size_t n = 4096 + 1031;
+    std::vector<float> x(n), y(n), z(n), v(n);
+    for (size_t i = 0; i < n; ++i) {
+        const size_t row = (i * 191) % 1531;
+        x[i] = float(row % 41);
+        y[i] = float(row % 19);
+        z[i] = float(row % 11);
+        v[i] = float(int(row % 461) - 230);
+    }
+    const hpz::Fields input{x.data(), y.data(), z.data(), v.data(), y.data(), x.data(), n};
+    std::vector<float> decoded(6 * n);
+    float *out[6];
+    for (int axis = 0; axis < 6; ++axis)
+        out[axis] = decoded.data() + axis * n;
+    hpz::Options options;
+    options.tile = 4096;
+    // Exercise both Gap widths without switching to Lorenzo. Verification
+    // independently sorts row IDs with the segmented radix sorter.
+    for (double eps : {1e-3, 2e-4}) {
+        options.eps_vel = eps;
+        for (auto entropy : {hpz::Entropy::Token, hpz::Entropy::Golomb}) {
+            options.entropy = entropy;
+            const auto file = hpz::compress(input, options);
+            hpz::decompress_verified(file.data(), file.size(), input, out, 1);
+        }
+    }
+}
+
 void edge_cases() {
     auto options = position_options();
     const auto empty = hpz::compress({}, options);
@@ -701,6 +731,7 @@ int main(int argc, char **argv) {
         lossless_exceptions(hpz::Mode::Fast);
         fast_positions();
         fast_xyz_ranges();
+        fast_joint_tiles();
         six_field_roundtrip(1.0f, 0.25, false, false, 1024);
         six_field_roundtrip(256.0f, 0.001, true, false, 1024);
         if (argc > 1)

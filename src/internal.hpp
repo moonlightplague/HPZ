@@ -42,6 +42,12 @@ struct VelocityParams {
 
 enum class Scheme : uint8_t { Position, Multiset, Lorenzo };
 
+struct PackedStream {
+    uint8_t *codes;
+    uint16_t *sizes;
+    uint32_t *words;
+};
+
 struct Stream {
     std::vector<uint8_t> codes;
     std::vector<uint16_t> sizes;
@@ -52,6 +58,25 @@ struct Stream {
     size_t word_count{};
     std::unique_ptr<DeviceBuffer<uint32_t>> encoded;
     const uint8_t *file_words = nullptr;
+
+    // Sliced encoders know the exact layout before writing. Leading padding
+    // aligns the payload without inserting any bytes into the file.
+    uint32_t device_codes{}, device_sizes{};
+
+    size_t code_count() const { return device_sizes ? device_codes : codes.size(); }
+    size_t size_count() const { return device_sizes ? device_sizes : sizes.size(); }
+    size_t prefix_bytes() const { return code_count() + size_count() * sizeof(uint16_t); }
+    size_t padding() const { return (4 - prefix_bytes() % 4) % 4; }
+
+    PackedStream allocate_packed(uint32_t selectors, uint32_t blocks, size_t words) {
+        device_codes = selectors;
+        device_sizes = blocks;
+        word_count = words;
+        const size_t prefix_words = (padding() + prefix_bytes()) / sizeof(uint32_t);
+        encoded = std::make_unique<DeviceBuffer<uint32_t>>(prefix_words + words);
+        auto *start = reinterpret_cast<uint8_t *>(encoded->get()) + padding();
+        return {start, reinterpret_cast<uint16_t *>(start + selectors), encoded->get() + prefix_words};
+    }
 
     uint32_t *allocate_words(size_t count) {
         word_count = count;
@@ -65,8 +90,7 @@ struct Stream {
 };
 
 inline size_t stream_bytes(const Stream &stream) {
-    return stream.codes.size() + stream.sizes.size() * sizeof(uint16_t) +
-           stream.word_count * sizeof(uint32_t);
+    return stream.prefix_bytes() + stream.word_count * sizeof(uint32_t);
 }
 
 struct Exception {

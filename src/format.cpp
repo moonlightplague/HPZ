@@ -107,10 +107,10 @@ void write_stream_header(std::vector<uint8_t> &file, const Stream &stream, uint8
     put(file, id);
     put(file, width);
     put(file, static_cast<uint64_t>(count));
-    put(file, static_cast<uint32_t>(stream.sizes.size()));
+    put(file, static_cast<uint32_t>(stream.size_count()));
     put(file, static_cast<uint64_t>(stream.word_count));
     if (sliced)
-        put(file, static_cast<uint32_t>(stream.codes.size()));
+        put(file, static_cast<uint32_t>(stream.code_count()));
 }
 
 struct StreamHeader {
@@ -176,6 +176,12 @@ std::vector<T> read_words(Reader &reader, size_t count) {
 }
 
 void write_stream(std::vector<uint8_t> &file, const Stream &stream) {
+    if (stream.device_sizes) {
+        const size_t offset = file.size();
+        file.resize(offset + stream_bytes(stream));
+        stream.encoded->download_bytes(file.data() + offset, stream.padding(), stream_bytes(stream));
+        return;
+    }
     write_words(file, stream.codes);
     write_words(file, stream.sizes);
     if (stream.word_count) {

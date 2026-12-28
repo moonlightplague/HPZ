@@ -157,6 +157,11 @@ public:
         cuda_transfer(dst, data_, count * sizeof(T), cudaMemcpyDeviceToHost, stream_);
     }
 
+    void download_bytes(void *dst, size_t offset, size_t bytes) const {
+        cuda_transfer(dst, reinterpret_cast<const uint8_t *>(data_) + offset, bytes,
+                      cudaMemcpyDeviceToHost, stream_);
+    }
+
 private:
     cudaStream_t stream_;
     T *data_ = nullptr;

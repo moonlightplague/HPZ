@@ -23,10 +23,16 @@ Morton code alone. Sorting groups particles by cell and orders their
 velocities within the cell. HPZ run-length encodes the positions as cell
 deltas and run counts.
 
-- **FAST**, the default, sorts tiles independently within each chunk. The
-  FAST tile kernel fuses quantization, sorting, position encoding, and planning
-  for K-scheme velocity slices before stream compaction.
+- **FAST**, the default, sorts tiles independently within each chunk. Its
+  tile kernel combines quantization, sorting and position encoding. It also
+  plans K-scheme velocity slices except for 4,096-row tiles with 64-bit keys.
 - **HIGH** radix-sorts all particles in each chunk.
+
+For those 4,096-row K tiles, 512 threads rank eight keys each in six-bit
+radix passes. The rank and position stages share scratch space. A separate
+kernel plans velocity slices from the sorted keys, so the sorter does not
+need velocity scratch. If a value needs a lossless patch, the encoder
+retries with the row-tracking sort and still plans the slices separately.
 
 For 1,024-point positions-only tiles whose grid span and reciprocal steps
 fit in float, a CUDA block ranks four Morton keys per thread in six-bit
@@ -59,6 +65,11 @@ sizes, including selectors and word padding. When Token wins, the encoder
 writes only the Token stream and skips copying Golomb metadata to the host.
 Gap tables are conditioned on segment length. The decoder uses the file
 metadata to select the representation for each stream.
+
+For FAST positions and Golomb-coded K slices, the GPU writes the selectors,
+size table and payload into one allocation per stream in file order. Up to
+three leading bytes align the payload. A single download skips those bytes
+and writes the stream directly into the archive.
 
 ## HPZ v1 record layouts
 

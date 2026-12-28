@@ -133,7 +133,9 @@ Chunk encode_fast_chunk(Channels<const float> input, uint32_t n, Extent grid, Po
     Chunk chunk = make_chunk(n, position, velocity);
     chunk.tile = tile;
     DeviceBuffer<Key> keys(chunk.scheme == Scheme::Multiset ? n : 0);
-    const uint32_t blocks = chunk.scheme == Scheme::Multiset ? superblocks(n) : 0;
+    // An empty plan lets encode_velocity_slices plan directly from the sorted keys.
+    const bool separate = TileSort<Key, 4096, false, true>::separate_plan && tile == 4096;
+    const uint32_t blocks = chunk.scheme == Scheme::Multiset && !separate ? superblocks(n) : 0;
     DeviceBuffer<uint8_t> velocity_codes(size_t(blocks) * velocity_plan_codes);
     DeviceBuffer<SliceLayout> velocity_layouts(blocks);
     const VelocityPlans plan{velocity_codes.get(), velocity_layouts.get()};
