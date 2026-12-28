@@ -121,6 +121,38 @@ Host mode keeps raw inputs and outputs in memory and uses pageable
 arrays. Each sample includes process CPU time across workers (`*_cpu_ms`) and
 elapsed wall time (`*_wall_ms`). Both exclude dataset loading and warm-up. Device mode records
 synchronized CUDA-event API spans with the input and output arrays on the GPU.
+Both modes return compressed bytes to host memory.
+
+### HACC regression measurements
+
+Run the [resident matrix](resident_matrix.py) to compare FAST and HIGH on
+XYZ and all six fields. It checks the default entry point, pool policy and
+archive size consistency. It reports median times and decimal GB/s with
+Token entropy and a per-field relative bound of 0.001.
+
+```sh
+python3 benchmarks/resident_matrix.py build/hpz_bench data/EXASKY-HACC-data-medium-size > resident.csv
+```
+
+The [reference CSV](results/hacc-resident.csv) covers all 280,953,867 HACC
+medium particles on an RTX 5090 and Threadripper PRO 7985WX at `530b0b0`.
+The Release build used CUDA 12.8, architecture 120 and libdeflate. Each
+case ran one warm-up and five samples. Compare the same entry point and
+stream count across builds. For example, six-field FAST device compression
+reached 60.90 GB/s with the public API and 66.75 GB/s with the CLI pool policy.
+
+In a separate host XYZ FAST comparison, each build ran two batches of three
+samples with a warm-up per batch and reversed build order on the second pass.
+The split scan recovered throughput at the expense of additional CPU time.
+
+| Revision | Wall ms | Process CPU ms | GB/s |
+|---|---:|---:|---:|
+| dev `435a30b` | 170.48 | 405.30 | 19.78 |
+| Full input staging `e7f73d0` | 186.22 | 196.85 | 18.10 |
+| Split scan `614cb94` with the updated runner | 160.47 | 413.00 | 21.01 |
+
+### Kernel measurements
+
 To measure kernel time, profile the device benchmark with Nsight Systems and
 sum the GPU kernel durations within each marked phase.
 

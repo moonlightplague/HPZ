@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Record the full HACC resident benchmark matrix and add a runner that checks
+  entry points, pool targets and compressed sizes across configurations.
+
 - Use the portable range scan in ThreadSanitizer builds to avoid calling
   instrumentation during GCC CPU dispatch before the runtime initializes.
 
