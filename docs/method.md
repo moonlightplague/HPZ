@@ -28,8 +28,9 @@ deltas and run counts.
   for K-scheme velocity slices before stream compaction.
 - **HIGH** radix-sorts all particles in each chunk.
 
-For 1,024-point positions-only tiles, a CUDA block ranks four Morton keys
-per thread in six-bit radix passes. It writes the sorted keys directly to
+For 1,024-point positions-only tiles whose grid span and reciprocal steps
+fit in float, a CUDA block ranks four Morton keys per thread in six-bit
+radix passes. It writes the sorted keys directly to
 the shared array used to find runs. The block checks the initial cell
 against each coordinate bound. If any point needs a correction, HPZ retries
 the chunk with the general encoder, which tracks original rows and handles
@@ -49,10 +50,13 @@ sort so it can gather the velocities in codec order.
 
 ## Entropy coding
 
-The default Golomb-family coder selects Rice, Exp-Golomb, or fixed-width
-coding for groups of up to 32 values. Token mode tries canonical Huffman
-coding on HIGH position streams and K velocity gaps. The encoder keeps the
-smaller representation per stream after counting table bytes and padding.
+The Golomb-family coder selects Rice, Exp-Golomb, or fixed-width coding
+for groups of up to 32 values. On Ampere and newer GPUs, code selection uses
+native warp reductions for 32-bit sums and maximum symbol width. The default
+Token mode also tries canonical Huffman coding on HIGH position streams and
+K velocity gaps. The encoder compares Token against the planned Golomb
+sizes, including selectors and word padding. When Token wins, the encoder
+writes only the Token stream and skips copying Golomb metadata to the host.
 Gap tables are conditioned on segment length. The decoder uses the file
 metadata to select the representation for each stream.
 

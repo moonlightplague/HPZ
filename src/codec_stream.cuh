@@ -21,9 +21,8 @@ Stream encode_stream(Source source, Select select = nullptr) {
         return {};
     const uint32_t blocks = superblocks(source.count);
     Stream stream;
-    stream.codes.resize(size_t(blocks) * codes_per_superblock);
-    stream.sizes.resize(blocks);
-    DeviceBuffer<uint8_t> codes(stream.codes.size());
+    const size_t code_count = size_t(blocks) * codes_per_superblock;
+    DeviceBuffer<uint8_t> codes(code_count);
     DeviceBuffer<uint16_t> sizes(blocks + 1);
     DeviceBuffer<uint64_t> offsets(blocks + 1);
 
@@ -37,14 +36,16 @@ Stream encode_stream(Source source, Select select = nullptr) {
 
     uint64_t words;
     cuda_transfer(&words, offsets.get() + blocks, sizeof(words), cudaMemcpyDeviceToHost);
-    // The plan is sufficient to compare lengths. Only write and download
-    // Golomb data if the alternative did not win.
+    // Compare against the complete planned Golomb payload and selectors.
+    // Both formats have the same size-table overhead.
     if constexpr (!std::is_same_v<Select, std::nullptr_t>) {
-        stream.word_count = words;
-        select(stream, source);
+        select(stream, code_count + words * sizeof(uint32_t));
         if (stream.token)
             return stream;
     }
+
+    stream.codes.resize(code_count);
+    stream.sizes.resize(blocks);
     uint32_t *payload = stream.allocate_words(words);
     write_stream<T><<<blocks, superblock, 0, cuda_stream()>>>(source, codes.get(), offsets.get(), payload);
     cuda_check(cudaGetLastError());

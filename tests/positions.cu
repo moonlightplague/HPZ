@@ -1,4 +1,5 @@
-#include "../src/cuda_util.cuh"
+#include "../src/codec_stream.cuh"
+#include "../src/compression_pool.hpp"
 #include "../src/golomb.cuh"
 #include "../src/hilbert.cuh"
 #include "../src/token_entropy.cuh"
@@ -20,6 +21,9 @@
 namespace {
 
 using namespace hpz::detail;
+
+static_assert(hpz::Options{}.mode == hpz::Mode::Fast);
+static_assert(hpz::Options{}.entropy == hpz::Entropy::Token);
 
 void check(bool condition, const char *message) {
     if (!condition)
@@ -153,8 +157,37 @@ void token_code_roundtrip() {
     });
 }
 
+void token_preflight_matches_written_golomb() {
+    constexpr uint32_t n = 4 * superblock + 37;
+    for (const uint32_t value : {0u, 3u}) {
+        std::vector<uint32_t> data(n, value);
+        const DeviceBuffer<uint32_t> device(n);
+        device.upload(data.data(), n);
+        const ArraySource<uint32_t> source{device.get(), n};
+        const TokenInput<ArraySource<uint32_t>> input{source, n, nullptr, nullptr};
+        auto written = encode_stream<uint32_t>(source);
+        const uint64_t golomb_bytes = written.codes.size() + written.word_count * sizeof(uint32_t);
+        try_token_stream<1>(written, input);
+
+        auto preflight = encode_stream<uint32_t>(source, [&](Stream &stream, uint64_t budget) {
+            check(budget == golomb_bytes, "Token preflight must count the Golomb selectors");
+            try_token_stream<1>(stream, input, budget);
+        });
+        check(written.token == (value == 3) && preflight.token == written.token,
+              "Token preflight must retain the winning coder");
+        check(preflight.codes == written.codes && preflight.sizes == written.sizes &&
+              preflight.word_count == written.word_count, "Token preflight metadata differs");
+        std::vector<uint32_t> a(written.word_count), b(preflight.word_count);
+        written.encoded->download(a.data(), a.size());
+        preflight.encoded->download(b.data(), b.size());
+        check(a == b, "Token preflight payload differs");
+    }
+}
+
 hpz::Options position_options() {
     hpz::Options options;
+    options.mode = hpz::Mode::High;
+    options.entropy = hpz::Entropy::Golomb;
     options.positions_only = true;
     return options;
 }
@@ -178,8 +211,6 @@ void positions_roundtrip(hpz::EbMode mode, double eps, bool on_device) {
         fields = {dx.get(), dy.get(), dz.get(), nullptr, nullptr, nullptr, n, true};
     }
     auto options = position_options();
-    options.mode = hpz::Mode::High;
-    options.entropy = hpz::Entropy::Golomb;
     options.eb_mode = mode;
     options.eps_pos = eps;
     const auto file = hpz::compress(fields, options);
@@ -279,6 +310,7 @@ void six_field_roundtrip(float scale, double position_bound, bool lorenzo, bool 
     }
     hpz::Options options;
     options.mode = tile ? hpz::Mode::Fast : hpz::Mode::High;
+    options.entropy = hpz::Entropy::Golomb;
     if (tile)
         options.tile = tile;
     options.eb_mode = hpz::EbMode::Abs;
@@ -347,6 +379,7 @@ void lossless_exceptions(hpz::Mode mode = hpz::Mode::High) {
 
     hpz::Options options;
     options.mode = mode;
+    options.entropy = hpz::Entropy::Golomb;
     options.eb_mode = hpz::EbMode::RelMin;
     auto file = hpz::compress(input, options);
     constexpr size_t exception_count = 64 + 24 + 120;
@@ -393,6 +426,8 @@ void sliced_chunks_and_empty_gaps() {
     const hpz::Fields data{axis.data(), axis.data(), axis.data(),
                            velocity.data(), velocity.data(), velocity.data(), n};
     hpz::Options options;
+    options.mode = hpz::Mode::High;
+    options.entropy = hpz::Entropy::Golomb;
     options.chunk = min_chunk;
     auto parallel = hpz::compress(data, options);
     options.streams = 1;
@@ -424,15 +459,64 @@ void reused_stream_payloads() {
     hpz::Options options;
     options.chunk = min_chunk;
     options.entropy = hpz::Entropy::Token;
-    options.streams = 2;
-    const auto parallel = hpz::compress(fields, options);
-    options.streams = 1;
-    check(parallel == hpz::compress(fields, options), "Stable payloads on reused CUDA streams");
     std::vector<float> output(6 * axis.size());
     float *out[6];
     for (int i = 0; i < 6; ++i)
         out[i] = output.data() + i * axis.size();
-    hpz::decompress_verified(parallel.data(), parallel.size(), fields, out, 2);
+    for (const auto mode : {hpz::Mode::High, hpz::Mode::Fast}) {
+        options.mode = mode;
+        options.streams = 2;
+        const auto parallel = hpz::compress(fields, options);
+        options.streams = 1;
+        const auto serial = hpz::compress(fields, options);
+        check(parallel == serial, "Stable payloads on reused CUDA streams");
+        hpz::decompress_verified(serial.data(), serial.size(), fields, out, 2);
+    }
+    axis.back() = std::numeric_limits<float>::quiet_NaN();
+    rejects([&] { hpz::compress(fields, options); });
+}
+
+void staged_host_input() {
+    const size_t n = min_chunk + 137;
+    std::vector<float> input[6];
+    const DeviceBuffer<float> resident(n * 6);
+    for (size_t axis = 0; axis < 6; ++axis) {
+        auto &values = input[axis];
+        values.resize(n);
+        for (size_t i = 0; i < n; ++i)
+            values[i] = (float((i * (97 + 2 * axis)) % 1021) - 512) / float(axis + 1);
+        // Each field has its own extrema in the partial final chunk.
+        values[n - 2] = -1024 - float(axis);
+        values[n - 1] = 1024 + 2 * float(axis);
+        cuda_transfer(resident.get() + axis * n, values.data(), n * sizeof(float),
+                      cudaMemcpyHostToDevice);
+    }
+    const hpz::Fields host{input[0].data(), input[1].data(), input[2].data(),
+                           input[3].data(), input[4].data(), input[5].data(), n};
+    auto *data = resident.get();
+    const hpz::Fields device{data, data + n, data + 2 * n,
+                             data + 3 * n, data + 4 * n, data + 5 * n, n, true};
+    hpz::Options options;
+    options.chunk = min_chunk;
+    options.streams = 2;
+    for (const auto mode : {hpz::Mode::High, hpz::Mode::Fast}) {
+        options.mode = mode;
+        for (const auto entropy : {hpz::Entropy::Golomb, hpz::Entropy::Token}) {
+            options.entropy = entropy;
+            const auto file = hpz::compress(host, options);
+            check(file == hpz::compress(device, options), "Six-field host and device archives differ");
+        }
+    }
+
+    options.positions_only = true;
+    options.streams = 1;
+    options.eb_mode = hpz::EbMode::RelMin;
+    check(hpz::compress(host, options) == hpz::compress(device, options),
+          "Position-only host and device archives differ");
+    options.eb_mode = hpz::EbMode::Abs;
+    options.domain = std::array<double, 6>{-1030, 1030, -1030, 1030, -1030, 1030};
+    check(hpz::compress(host, options) == hpz::compress(device, options),
+          "Fixed-domain host and device archives differ");
 }
 
 void fast_positions() {
@@ -448,6 +532,7 @@ void fast_positions() {
     }
     const hpz::Fields input{x.data(), y.data(), z.data(), nullptr, nullptr, nullptr, n};
     auto options = position_options();
+    options.mode = hpz::Mode::Fast;
     options.eb_mode = hpz::EbMode::Abs;
 
     std::vector<float> ox(n), oy(n), oz(n);
@@ -476,6 +561,41 @@ void fast_positions() {
     }
     options.tile = 1536;
     rejects([&] { hpz::compress(input, options); });
+}
+
+constexpr uint64_t mib = 1ull << 20;
+static_assert(recommended_pool_threshold(0, 32 * mib) == 0);
+static_assert(recommended_pool_threshold(mib, 0) == 0);
+static_assert(recommended_pool_threshold(mib, 32 * mib) == 32 * mib);
+static_assert(recommended_pool_threshold(mib + 1, 32 * mib) == 64 * mib);
+static_assert(recommended_pool_threshold(4 * mib, 32 * mib) == 128 * mib);
+static_assert(recommended_pool_threshold(8 * mib, 32 * mib) == 128 * mib);
+static_assert(recommended_pool_threshold(8 * mib + 1, 32 * mib) == 160 * mib);
+static_assert(recommended_pool_threshold(16 * mib, 32 * mib) == 256 * mib);
+static_assert(recommended_pool_threshold(1ull << 32, 32 * mib) == 512 * mib);
+
+void compression_pool_scope() {
+    cudaMemPool_t pool;
+    cuda_check(cudaDeviceGetMemPool(&pool, 0));
+    auto threshold = [&] {
+        uint64_t value;
+        cuda_check(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReleaseThreshold, &value));
+        return value;
+    };
+    const uint64_t previous = threshold();
+    const uint64_t raised = previous + 32 * mib;
+    struct EarlyExit {};
+    try {
+        const CompressionPoolScope outer(0, raised);
+        check(threshold() == raised, "Compression pool raises the threshold");
+        {
+            const CompressionPoolScope inner(0, 16 * mib);
+            check(threshold() == raised, "Compression pool preserves a higher threshold");
+        }
+        throw EarlyExit{};
+    } catch (const EarlyExit &) {
+        check(threshold() == previous, "Compression pool restores the threshold on exception");
+    }
 }
 
 void fast_xyz_ranges() {
@@ -568,6 +688,7 @@ int main(int argc, char **argv) {
         test_coder<uint32_t>();
         test_coder<uint64_t>();
         token_code_roundtrip();
+        token_preflight_matches_written_golomb();
         positions_roundtrip(hpz::EbMode::Abs, 0.25, false);
         positions_roundtrip(hpz::EbMode::Abs, 0.001, false);
         positions_roundtrip(hpz::EbMode::Rel, 0.0001, true);
@@ -586,6 +707,8 @@ int main(int argc, char **argv) {
             legacy_multiset(argv[1]);
         sliced_chunks_and_empty_gaps();
         reused_stream_payloads();
+        staged_host_input();
+        compression_pool_scope();
         edge_cases();
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

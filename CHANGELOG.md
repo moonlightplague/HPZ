@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Select Token coding before writing HIGH position and velocity-gap streams,
+  avoiding the Golomb writes and metadata transfers when Token wins.
+- Parallelize large six-field host range scans by partitioning the input rows.
+
+- Specialize 1024-particle FAST XYZ tiles for regular grids and accelerate
+  Golomb code selection with native warp reductions on Ampere and newer GPUs.
+
+- Default compression to FAST and Token. Select HIGH with `--high` and
+  Golomb coding with `--entropy golomb`.
+
 - Record HACC single-upload timings, copy counts and output equivalence for FAST and HIGH.
 - Upload host fields once for compression. Reuse GPU input across range
   reduction and encoding, or scan on the CPU before streaming large inputs.

@@ -218,7 +218,23 @@ std::vector<uint8_t> begin_file(const Options &options, uint64_t n, uint32_t chu
     return file;
 }
 
-void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, const Chunk &chunk) {
+void PendingChunkCrc::start(const uint8_t *payload, size_t length, size_t crc_offset) {
+    offset_ = crc_offset;
+    crc_ = std::async(std::launch::async | std::launch::deferred, checksum, payload, length);
+}
+
+void PendingChunkCrc::finish(std::vector<uint8_t> &file) {
+    if (!crc_.valid())
+        return;
+    uint32_t crc = crc_.get();
+    for (size_t byte = 0; byte < sizeof(crc); ++byte) {
+        file[offset_ + byte] = static_cast<uint8_t>(crc);
+        crc >>= 8;
+    }
+}
+
+void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, const Chunk &chunk,
+                  PendingChunkCrc *pending_crc) {
     const size_t start = file.size();
     const PositionParams &position = chunk.position;
     const VelocityParams &velocity = chunk.velocity;
@@ -313,8 +329,12 @@ void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, c
     put(entry, static_cast<uint64_t>(start));
     put(entry, static_cast<uint64_t>(length));
     put(entry, chunk.n);
-    put(entry, checksum(file.data() + start, length));
-    std::copy(entry.begin(), entry.end(), file.begin() + file_header_size + size_t(index) * entry_size);
+    const size_t entry_offset = file_header_size + size_t(index) * entry_size;
+    const size_t crc_offset = entry_offset + entry.size();
+    put(entry, pending_crc ? uint32_t{} : checksum(file.data() + start, length));
+    std::copy(entry.begin(), entry.end(), file.begin() + entry_offset);
+    if (pending_crc)
+        pending_crc->start(file.data() + start, length, crc_offset);
 }
 
 Directory read_directory(const uint8_t *buf, size_t len) {

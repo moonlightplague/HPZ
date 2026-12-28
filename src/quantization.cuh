@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cuda_util.cuh"
+#include "extent.hpp"
 #include "velocity_quantization.cuh"
 
 #include <cub/block/block_reduce.cuh>
@@ -8,16 +9,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <future>
 #include <limits>
-#include <thread>
-#include <vector>
 
 namespace hpz::detail {
-
-struct Extent {
-    float lo[6]{}, hi[6]{};
-};
 
 class InputChunk {
 public:
@@ -29,11 +23,11 @@ public:
             return;
         }
 
-        const size_t bytes = size_t(count) * sizeof(float);
+        const size_t bytes = count * sizeof(float);
         auto *device = static_cast<float *>(execution_stream->input_buffer(bytes * channels));
         for (int axis = 0; axis < channels; ++axis) {
-            fields_.data[axis] = device + size_t(count) * axis;
-            cuda_check(cudaMemcpyAsync(device + size_t(count) * axis, input[axis] + offset, bytes,
+            fields_.data[axis] = device + count * axis;
+            cuda_check(cudaMemcpyAsync(device + count * axis, input[axis] + offset, bytes,
                                        cudaMemcpyHostToDevice, cuda_stream()));
         }
     }
@@ -44,13 +38,8 @@ private:
     Channels<const float> fields_;
 };
 
-__host__ __device__ inline uint32_t ordered_bits(float value) {
-#ifdef __CUDA_ARCH__
+__device__ inline uint32_t ordered_bits(float value) {
     const uint32_t bits = __float_as_uint(value);
-#else
-    uint32_t bits;
-    std::memcpy(&bits, &value, sizeof(bits));
-#endif
     return bits & 0x80000000u ? ~bits : bits | 0x80000000u;
 }
 
@@ -132,7 +121,7 @@ void launch_range(Channels<const float> input, uint32_t n, uint32_t *range) {
     cuda_check(cudaGetLastError());
 }
 
-inline Extent device_extent(const Fields &fields, uint32_t chunk_size, int first, int channels) {
+inline Extent measure_extent(const Fields &fields, uint32_t chunk_size, int first, int channels) {
     Extent extent;
     if (first == channels)
         return extent;
@@ -155,49 +144,6 @@ inline Extent device_extent(const Fields &fields, uint32_t chunk_size, int first
         extent.lo[axis] = ordered_float(range[2 * axis]);
         extent.hi[axis] = ordered_float(range[2 * axis + 1]);
         if (!std::isfinite(extent.lo[axis]) || !std::isfinite(extent.hi[axis]))
-            throw std::invalid_argument("Particle fields must contain finite values");
-    }
-    return extent;
-}
-
-// Scan host fields before streaming chunks to the GPU.
-// Ordered integers reproduce the device extrema for signed zeros and put nonfinite values at the ends.
-inline Extent host_extent(const Fields &fields, int first_axis, int channels) {
-    const float *axes[]{fields.x, fields.y, fields.z, fields.vx, fields.vy, fields.vz};
-    const unsigned limit = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
-    const unsigned workers = std::min<uint64_t>(limit, 1 + fields.n / min_chunk);
-    using Ranges = std::array<OrderedRange, 6>;
-    auto scan = [&](unsigned worker) {
-        const size_t first = fields.n * worker / workers;
-        const size_t last = fields.n * (worker + 1) / workers;
-        Ranges ranges{};
-        for (int a = first_axis; a < channels; ++a) {
-            uint32_t lo = UINT32_MAX, hi = 0;
-            for (size_t i = first; i < last; ++i) {
-                const uint32_t bits = ordered_bits(axes[a][i]);
-                lo = std::min(lo, bits);
-                hi = std::max(hi, bits);
-            }
-            ranges[a] = {lo, hi};
-        }
-        return ranges;
-    };
-    std::vector<std::future<Ranges>> pending;
-    for (unsigned i = 1; i < workers; ++i)
-        pending.push_back(std::async(std::launch::async, scan, i));
-    Ranges ranges = scan(0);
-    for (auto &task : pending) {
-        const auto part = task.get();
-        for (int a = first_axis; a < channels; ++a) {
-            ranges[a].lo = std::min(ranges[a].lo, part[a].lo);
-            ranges[a].hi = std::max(ranges[a].hi, part[a].hi);
-        }
-    }
-    Extent extent;
-    for (int a = first_axis; a < channels; ++a) {
-        extent.lo[a] = ordered_float(ranges[a].lo);
-        extent.hi[a] = ordered_float(ranges[a].hi);
-        if (!std::isfinite(extent.lo[a]) || !std::isfinite(extent.hi[a]))
             throw std::invalid_argument("Particle fields must contain finite values");
     }
     return extent;
