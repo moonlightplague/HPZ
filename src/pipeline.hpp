@@ -14,14 +14,16 @@ namespace hpz::detail {
 // A slot owns one CUDA stream and its reusable input buffer. Retire slots in file
 // order to keep host buffering bounded even when chunks finish out of order.
 template<class Work, class Consume>
-void process_chunks(size_t count, int concurrency, int device, Work work, Consume consume) {
+void process_chunks(size_t count, int concurrency, int device, Work work, Consume consume,
+                    std::unique_ptr<ExecutionStream> first = {}) {
     using Result = std::invoke_result_t<Work, size_t>;
     const size_t slots = std::min<size_t>(count, concurrency);
     if (slots == 0)
         return;
     if (slots == 1) {
-        ExecutionStream stream;
-        const StreamBinding binding(stream);
+        if (!first)
+            first = std::make_unique<ExecutionStream>();
+        const StreamBinding binding(*first);
         for (size_t i = 0; i < count; ++i) {
             if constexpr (std::is_void_v<Result>)
                 work(i);
@@ -33,7 +35,9 @@ void process_chunks(size_t count, int concurrency, int device, Work work, Consum
 
     std::vector<std::unique_ptr<ExecutionStream>> streams;
     streams.reserve(slots);
-    for (size_t slot = 0; slot < slots; ++slot)
+    if (first)
+        streams.push_back(std::move(first));
+    while (streams.size() < slots)
         streams.push_back(std::make_unique<ExecutionStream>());
     std::vector<std::future<Result>> pending(slots);
     auto submit = [&](size_t index) {

@@ -44,15 +44,54 @@ struct PositionTileScratch {
     uint32_t words[superblock * sizeof(Key) / sizeof(uint32_t)];
 };
 
+constexpr int tile_radix = 6;
+template<int Threads>
+using TileRank = cub::BlockRadixRankMatch<Threads, tile_radix, false>;
+
+struct TileDigit {
+    int shift;
+    template<class Key>
+    __device__ uint32_t Digit(Key key) const {
+        return (key >> shift) & ((1u << tile_radix) - 1);
+    }
+};
+
 template<class Key, int Tile, bool HasVelocity, int Threads>
 struct TileRuns {
     Key cells[Tile];
     union {
+        typename TileRank<Threads>::TempStorage rank;
         PositionTileScratch<Key, Tile, Threads> position;
         std::conditional_t<HasVelocity, VelocityPlanScratch<uint32_t>, uint8_t> narrow_velocities;
         std::conditional_t<HasVelocity, VelocityPlanScratch<uint64_t>, uint8_t> wide_velocities;
     };
 };
+
+template<int Items>
+__device__ uint32_t warp_striped_first() {
+    return threadIdx.x / warp_size * (warp_size * Items) + threadIdx.x % warp_size;
+}
+
+template<class Key, int Tile, bool HasVelocity, int Threads, int Items>
+__device__ void rank_tile(TileRuns<Key, Tile, HasVelocity, Threads> &tile, Key (&keys)[Items], int bits) {
+    const uint32_t first = warp_striped_first<Items>();
+    // Rank warp-striped keys a digit at a time, least significant first.
+    // The all-ones sentinel stays behind every real key, including ties.
+    for (int bit = 0; bit < bits; bit += tile_radix) {
+        int ranks[Items];
+        TileRank<Threads>(tile.rank).RankKeys(keys, ranks, TileDigit{bit});
+#pragma unroll
+        for (int j = 0; j < Items; ++j)
+            tile.cells[ranks[j]] = keys[j];
+        __syncthreads();
+        if (bit + tile_radix >= bits)
+            break;
+#pragma unroll
+        for (int j = 0; j < Items; ++j)
+            keys[j] = tile.cells[first + j * warp_size];
+        __syncthreads();
+    }
+}
 
 template<class Key, int Tile, bool HasVelocity, int Threads>
 __device__ uint32_t tile_run_starts(TileRuns<Key, Tile, HasVelocity, Threads> &tile, uint32_t n, int shift) {
@@ -173,8 +212,11 @@ __device__ void encode_tile_block(TileRuns<Key, Tile, HasVelocity, Threads> &til
 
 template<class Key, int Tile, bool TrackRows, bool HasVelocity>
 struct TileSort {
-    // Eight keys per thread allow two resident blocks for the default 32-bit position tile.
-    static constexpr int threads = sizeof(Key) == 4 && Tile == 4096 && !TrackRows && !HasVelocity ? 512 : 256;
+    // Keep eight keys per thread for large joint tiles. Plan velocity
+    // slices separately so the 512-thread sort needs no velocity scratch.
+    static constexpr bool separate_plan = sizeof(Key) == 8 && Tile == 4096 && !TrackRows && HasVelocity;
+    static constexpr bool large_xyz = sizeof(Key) == 4 && Tile == 4096 && !TrackRows && !HasVelocity;
+    static constexpr int threads = separate_plan || large_xyz ? 512 : 256;
     static constexpr int items = Tile / threads;
     using Row = std::conditional_t<TrackRows, uint32_t, cub::NullType>;
     using Sort = cub::BlockRadixSort<Key, threads, items, Row, 5>;
@@ -182,7 +224,7 @@ struct TileSort {
     union Scratch {
         typename Sort::TempStorage sort;
         typename Exchange::TempStorage exchange;
-        TileRuns<Key, Tile, HasVelocity, threads> runs;
+        TileRuns<Key, Tile, HasVelocity && !separate_plan, threads> runs;
     };
 };
 
@@ -203,7 +245,8 @@ encode_tiles(Channels<const float> input, uint32_t n, Extent grid, PositionParam
     uint32_t errors = 0;
 #pragma unroll
     for (int j = 0; j < items; ++j) {
-        const uint32_t i = j * block_threads + threadIdx.x;
+        const uint32_t i = Sort::separate_plan ? warp_striped_first<items>() + j * warp_size
+                                               : j * block_threads + threadIdx.x;
         keys[j] = ~Key(0);
         if (i < valid) {
             const auto particle = quantize_particle<Key, HasVelocity>(input, begin + i, grid, position, velocity);
@@ -218,29 +261,35 @@ encode_tiles(Channels<const float> input, uint32_t n, Extent grid, PositionParam
     if (errors)
         atomicOr(status, errors);
 
-    typename Sort::Exchange(scratch.exchange).StripedToBlocked(keys, keys);
-    __syncthreads();
     const int key_bits = position.bits + velocity.key_bits;
-    // CUB's stable sort keeps any real keys equal to the padding sentinel first.
-    if constexpr (TrackRows)
-        typename Sort::Sort(scratch.sort).SortBlockedToStriped(keys, rows, 0, key_bits);
-    else
-        typename Sort::Sort(scratch.sort).SortBlockedToStriped(keys, 0, key_bits);
-    __syncthreads();
+    if constexpr (Sort::separate_plan) {
+        rank_tile(scratch.runs, keys, key_bits);
+        for (uint32_t i = threadIdx.x; i < valid; i += block_threads)
+            sorted_keys[begin + i] = scratch.runs.cells[i];
+    } else {
+        typename Sort::Exchange(scratch.exchange).StripedToBlocked(keys, keys);
+        __syncthreads();
+        // CUB's stable sort keeps any real keys equal to the padding sentinel first.
+        if constexpr (TrackRows)
+            typename Sort::Sort(scratch.sort).SortBlockedToStriped(keys, rows, 0, key_bits);
+        else
+            typename Sort::Sort(scratch.sort).SortBlockedToStriped(keys, 0, key_bits);
+        __syncthreads();
 #pragma unroll
-    for (int j = 0; j < items; ++j) {
-        const uint32_t i = j * block_threads + threadIdx.x;
-        scratch.runs.cells[i] = keys[j];
-        if (i < valid) {
-            if constexpr (HasVelocity) {
-                if (sorted_keys)
-                    sorted_keys[begin + i] = keys[j];
+        for (int j = 0; j < items; ++j) {
+            const uint32_t i = j * block_threads + threadIdx.x;
+            scratch.runs.cells[i] = keys[j];
+            if (i < valid) {
+                if constexpr (HasVelocity) {
+                    if (sorted_keys)
+                        sorted_keys[begin + i] = keys[j];
+                }
+                if constexpr (TrackRows)
+                    sorted_rows[begin + i] = rows[j];
             }
-            if constexpr (TrackRows)
-                sorted_rows[begin + i] = rows[j];
         }
+        __syncthreads();
     }
-    __syncthreads();
 
     const uint32_t runs = tile_run_starts(scratch.runs, valid, velocity.key_bits);
     const uint32_t slots = (valid + superblock - 1) / superblock;
@@ -254,7 +303,7 @@ encode_tiles(Channels<const float> input, uint32_t n, Extent grid, PositionParam
             output.layouts[slot + sb] = {};
         }
     }
-    if constexpr (HasVelocity) {
+    if constexpr (HasVelocity && !Sort::separate_plan) {
         if (plan.layouts) {
             __syncthreads();
             for (uint32_t sb = 0; sb < slots; ++sb) {
@@ -276,12 +325,11 @@ encode_tiles(Channels<const float> input, uint32_t n, Extent grid, PositionParam
 
 struct TileBlock {
     uint32_t particles;
-    uint16_t runs, cell_words, count_words;
+    uint16_t runs;
 };
 
 struct PackedTiles {
-    uint8_t *cell_codes, *count_codes;
-    uint32_t *cells, *counts;
+    PackedStream cells, counts;
     TileBlock *blocks;
 };
 
@@ -293,44 +341,31 @@ __global__ void compact_tiles(TileSlots input, const TileLayout *offsets, Packed
     const uint32_t cell_count = to.cell_words - from.cell_words;
     const uint32_t run_count = to.count_words - from.count_words;
     if (threadIdx.x == 0) {
-        output.blocks[from.blocks] = {to.particles - from.particles, uint16_t(to.runs - from.runs),
-                                      uint16_t(cell_count), uint16_t(run_count)};
+        output.blocks[from.blocks] = {to.particles - from.particles, uint16_t(to.runs - from.runs)};
+        output.cells.sizes[from.blocks] = uint16_t(cell_count);
+        output.counts.sizes[from.blocks] = uint16_t(run_count);
     }
     for (uint32_t i = threadIdx.x; i < to.codes - from.codes; i += blockDim.x) {
-        output.cell_codes[from.codes + i] = input.cell_codes[slot * codes_per_superblock + i];
-        output.count_codes[from.codes + i] = input.count_codes[slot * codes_per_superblock + i];
+        output.cells.codes[from.codes + i] = input.cell_codes[slot * codes_per_superblock + i];
+        output.counts.codes[from.codes + i] = input.count_codes[slot * codes_per_superblock + i];
     }
     for (uint32_t i = threadIdx.x; i < cell_count; i += blockDim.x)
-        output.cells[from.cell_words + i] = input.cells[uint64_t(slot) * input.cell_stride + i];
+        output.cells.words[from.cell_words + i] = input.cells[uint64_t(slot) * input.cell_stride + i];
     for (uint32_t i = threadIdx.x; i < run_count; i += blockDim.x)
-        output.counts[from.count_words + i] = input.counts[uint64_t(slot) * input.count_stride + i];
+        output.counts.words[from.count_words + i] = input.counts[uint64_t(slot) * input.count_stride + i];
 }
 
 constexpr int xyz_threads = 256;
 constexpr int xyz_items = superblock / xyz_threads;
-constexpr int xyz_radix = 6;
-using XyzRank = cub::BlockRadixRankMatch<xyz_threads, xyz_radix, false>;
-
-struct XyzDigit {
-    int shift;
-    template<class Key>
-    __device__ uint32_t Digit(Key key) const {
-        return (key >> shift) & ((1u << xyz_radix) - 1);
-    }
-};
-
 template<class Key>
 __global__ void __launch_bounds__(xyz_threads, 3)
 encode_xyz(Channels<const float> input, uint32_t n, Extent grid, PositionParams pos,
            TileSlots output, uint32_t *status) {
     using Tile = TileRuns<Key, superblock, false, xyz_threads>;
     __shared__ Tile tile;
-    __shared__ XyzRank::TempStorage rank;
     const uint32_t begin = blockIdx.x * superblock;
     const uint32_t valid = min(uint32_t(superblock), n - begin);
-    const uint32_t lane = threadIdx.x % warp_size;
-    const uint32_t warp = threadIdx.x / warp_size;
-    const uint32_t first = warp * warp_size * xyz_items + lane;
+    const uint32_t first = warp_striped_first<xyz_items>();
     Key keys[xyz_items];
     // Try the same first candidate as quantize_position. If any value needs
     // repair or validation, the caller retries with the full row-tracking path.
@@ -363,22 +398,7 @@ encode_xyz(Channels<const float> input, uint32_t n, Extent grid, PositionParams 
         return;
     }
 
-    // Rank warp-striped keys a digit at a time, least significant first.
-    // The all-ones sentinel stays behind every real key, including ties.
-    for (int bit = 0; bit < pos.bits; bit += xyz_radix) {
-        int ranks[xyz_items];
-        XyzRank(rank).RankKeys(keys, ranks, XyzDigit{bit});
-#pragma unroll
-        for (int j = 0; j < xyz_items; ++j)
-            tile.cells[ranks[j]] = keys[j];
-        __syncthreads();
-        if (bit + xyz_radix >= pos.bits)
-            break;
-#pragma unroll
-        for (int j = 0; j < xyz_items; ++j)
-            keys[j] = tile.cells[first + j * warp_size];
-        __syncthreads();
-    }
+    rank_tile(tile, keys, pos.bits);
     const uint32_t runs = tile_run_starts(tile, valid, 0);
     encode_tile_block(tile, 0, runs, blockIdx.x, output, 0);
 }
@@ -466,30 +486,21 @@ public:
         });
         TileLayout total;
         cuda_transfer(&total, offsets.get() + slots_, sizeof(total), cudaMemcpyDeviceToHost);
-        DeviceBuffer<uint8_t> cell_codes(total.codes), count_codes(total.codes);
         DeviceBuffer<TileBlock> blocks(total.blocks);
-        const PackedTiles output{cell_codes.get(), count_codes.get(),
-                                 chunk.cells.allocate_words(total.cell_words),
-                                 chunk.counts.allocate_words(total.count_words), blocks.get()};
+        const PackedTiles output{chunk.cells.allocate_packed(total.codes, total.blocks, total.cell_words),
+                                 chunk.counts.allocate_packed(total.codes, total.blocks, total.count_words),
+                                 blocks.get()};
         compact_tiles<<<slots_, 128, 0, cuda_stream()>>>(view(), offsets.get(), output);
         cuda_check(cudaGetLastError());
 
         chunk.runs = total.runs;
-        chunk.cells.codes.resize(total.codes);
-        chunk.counts.codes.resize(total.codes);
-        cell_codes.download(chunk.cells.codes.data(), total.codes);
-        count_codes.download(chunk.counts.codes.data(), total.codes);
         std::vector<TileBlock> metadata(total.blocks);
         blocks.download(metadata.data(), total.blocks);
         chunk.tile_runs.reserve(total.blocks);
         chunk.totals.reserve(total.blocks);
-        chunk.cells.sizes.reserve(total.blocks);
-        chunk.counts.sizes.reserve(total.blocks);
         for (const TileBlock &block : metadata) {
             chunk.tile_runs.push_back(block.runs);
             chunk.totals.push_back(block.particles);
-            chunk.cells.sizes.push_back(block.cell_words);
-            chunk.counts.sizes.push_back(block.count_words);
         }
     }
 

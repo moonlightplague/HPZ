@@ -42,8 +42,14 @@ for unit in utils CudaTimer; do
         -c "$gpz/src/$unit.cu" -o "$out/$unit.o"
 done
 libs=(-lz)
-if grep -q HPZ_LIBDEFLATE_CRC32 "$out/CMakeFiles/hpz.dir/flags.make"; then
-    libs+=(-ldeflate)
+crc_lib=""
+if [[ -f "$out/hpz-crc-libs.txt" ]]; then
+    crc_lib=$(cat "$out/hpz-crc-libs.txt")
+elif grep -q HPZ_LIBDEFLATE_CRC32 "$out/CMakeFiles/hpz.dir/flags.make"; then
+    crc_lib=-ldeflate
+fi
+if [[ -n "$crc_lib" ]]; then
+    libs+=("$crc_lib")
 fi
 "$nvcc" -O3 -std=c++20 -arch=sm_120 -Xcompiler -fopenmp --cudart shared \
     -Iinclude -I"$out" -I"$xny/bench" -I"$gpz/include" benchmarks/xyz/measure.cu \

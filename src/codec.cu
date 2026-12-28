@@ -105,12 +105,13 @@ std::vector<Exception> encode_exceptions(Channels<const float> input, const uint
 
 template<class Key>
 void encode_velocity(Chunk &chunk, const Key *keys, Axes<const float> input, const uint32_t *rows,
-                     Entropy entropy, VelocityPlans plan = {}) {
+                     Entropy entropy, VelocityPlans plan = {}, OutputPreparation *preparation = nullptr) {
     if (chunk.scheme == Scheme::Multiset) {
+        const bool token = entropy == Entropy::Token;
         if (chunk.velocity.key_bits <= 32)
-            encode_velocity_slices<Key, uint32_t>(chunk, keys, plan, entropy);
+            encode_velocity_slices<Key, uint32_t>(chunk, keys, plan, token, preparation);
         else
-            encode_velocity_slices<Key, uint64_t>(chunk, keys, plan, entropy);
+            encode_velocity_slices<Key, uint64_t>(chunk, keys, plan, token, preparation);
     } else if (chunk.scheme == Scheme::Lorenzo) {
         encode_lorenzo(chunk, input, rows);
     }
@@ -128,11 +129,14 @@ Chunk make_chunk(uint32_t n, PositionParams position, VelocityParams velocity) {
 
 template<class Key>
 Chunk encode_fast_chunk(Channels<const float> input, uint32_t n, Extent grid, PositionParams position,
-                        VelocityParams velocity, uint32_t tile, Entropy entropy) {
+                        VelocityParams velocity, uint32_t tile, Entropy entropy,
+                        OutputPreparation *preparation = nullptr) {
     Chunk chunk = make_chunk(n, position, velocity);
     chunk.tile = tile;
     DeviceBuffer<Key> keys(chunk.scheme == Scheme::Multiset ? n : 0);
-    const uint32_t blocks = chunk.scheme == Scheme::Multiset ? superblocks(n) : 0;
+    // An empty plan lets encode_velocity_slices plan directly from the sorted keys.
+    const bool separate = TileSort<Key, 4096, false, true>::separate_plan && tile == 4096;
+    const uint32_t blocks = chunk.scheme == Scheme::Multiset && !separate ? superblocks(n) : 0;
     DeviceBuffer<uint8_t> velocity_codes(size_t(blocks) * velocity_plan_codes);
     DeviceBuffer<SliceLayout> velocity_layouts(blocks);
     const VelocityPlans plan{velocity_codes.get(), velocity_layouts.get()};
@@ -153,7 +157,7 @@ Chunk encode_fast_chunk(Channels<const float> input, uint32_t n, Extent grid, Po
         slots.compact(chunk);
     }
 
-    encode_velocity(chunk, keys.get(), input.group(3), row_ids(), entropy, plan);
+    encode_velocity(chunk, keys.get(), input.group(3), row_ids(), entropy, plan, preparation);
     if (status & needs_exceptions)
         chunk.exceptions = encode_exceptions(input, masks->get(), row_ids(), n);
     return chunk;
@@ -161,7 +165,7 @@ Chunk encode_fast_chunk(Channels<const float> input, uint32_t n, Extent grid, Po
 
 template<class Key>
 Chunk encode_chunk(Channels<const float> input, uint32_t n, Extent grid, PositionParams position,
-                   VelocityParams velocity, Entropy entropy) {
+                   VelocityParams velocity, Entropy entropy, OutputPreparation *preparation = nullptr) {
     Chunk chunk = make_chunk(n, position, velocity);
 
     DeviceBuffer<Key> keys_a(n), keys_b(n);
@@ -201,14 +205,21 @@ Chunk encode_chunk(Channels<const float> input, uint32_t n, Extent grid, Positio
     const uint64_t mask = (1ull << position.bits) - 1;
     const CellDelta<Key> cell_values{keys.Alternate(), chunk.runs, mask};
     const CountMinusOne count_values{counts.get(), chunk.runs};
-    auto select = [entropy](Stream &stream, auto values) {
-        if (entropy == Entropy::Token)
-            try_token_stream<1>(stream, TokenInput<decltype(values)>{values, values.count, nullptr, nullptr});
+    auto select_token = [](auto values) {
+        return [values](Stream &stream, uint64_t budget) {
+            using Values = decltype(values);
+            try_token_stream<1>(stream, TokenInput<Values>{values, values.count, nullptr, nullptr}, budget);
+        };
     };
-    chunk.cells = encode_stream<uint64_t>(cell_values, select);
-    chunk.counts = encode_stream<uint32_t>(count_values, select);
+    if (entropy == Entropy::Token) {
+        chunk.cells = encode_stream<uint64_t>(cell_values, select_token(cell_values));
+        chunk.counts = encode_stream<uint32_t>(count_values, select_token(count_values));
+    } else {
+        chunk.cells = encode_stream<uint64_t>(cell_values);
+        chunk.counts = encode_stream<uint32_t>(count_values);
+    }
 
-    encode_velocity(chunk, keys.Current(), input.group(3), rows.Current(), entropy);
+    encode_velocity(chunk, keys.Current(), input.group(3), rows.Current(), entropy, {}, preparation);
     if (has_exceptions)
         chunk.exceptions = encode_exceptions(input, exception_masks.get(), rows.Current(), n);
     return chunk;
@@ -653,8 +664,73 @@ void decompress_all(const uint8_t *buf, size_t len, float *out[6], bool on_devic
     });
 }
 
-std::vector<uint8_t> compress_chunks(const Fields &fields, const Options &options, const Extent &domain,
-                                     const Extent &measured, uint64_t chunks, int channels) {
+} // namespace
+} // namespace hpz::detail
+
+namespace hpz {
+
+namespace {
+
+enum class HostPlan { Stream, Split, Resident };
+
+// The owner of the first upload becomes slot zero during encoding. No
+// additional chunk buffer is needed for the range pass.
+struct FirstChunk {
+    std::unique_ptr<detail::ExecutionStream> stream;
+    Fields device;
+};
+
+detail::Extent split_extent(const Fields &fields, uint32_t count, int channels, FirstChunk &first) {
+    using namespace detail;
+    const Fields tail{fields.x + count, fields.y + count, fields.z + count,
+                      channels == 6 ? fields.vx + count : nullptr,
+                      channels == 6 ? fields.vy + count : nullptr,
+                      channels == 6 ? fields.vz + count : nullptr, fields.n - count};
+    first.stream = std::make_unique<ExecutionStream>();
+    const StreamBinding binding(*first.stream);
+    auto pending = std::async(std::launch::async | std::launch::deferred, measure_host_extent, tail, 0, channels);
+    first.device = InputChunk(fields, 0, count, channels).device_fields(count);
+    Extent head = measure_extent(first.device, count, 0, channels);
+    const Extent rest = pending.get();
+    // Both scans reject nonfinite values. Preserve the ordered-bit tie
+    // break for -0 and +0 even when they fall in different partitions.
+    const auto less = [](float a, float b) {
+        return a < b || (a == b && std::signbit(a) && !std::signbit(b));
+    };
+    for (int axis = 0; axis < channels; ++axis) {
+        head.lo[axis] = std::min(head.lo[axis], rest.lo[axis], less);
+        head.hi[axis] = std::max(head.hi[axis], rest.hi[axis], less);
+    }
+    return head;
+}
+
+std::vector<uint8_t> compress_input(const Fields &fields, const Options &options,
+                                    const detail::Extent &domain, uint32_t chunks,
+                                    int channels, bool host_pipeline, HostPlan plan) {
+    using namespace detail;
+    const bool skip_positions = options.domain && options.eb_mode == EbMode::Abs;
+    FirstChunk first;
+    const Extent measured = [&] {
+        if (plan == HostPlan::Split) {
+            try {
+                return split_extent(fields, options.chunk, channels, first);
+            } catch (const CudaError &error) {
+                if (error.code != cudaErrorMemoryAllocation)
+                    throw;
+                first = {};
+                cudaGetLastError();
+                host_pipeline = false;
+            }
+        }
+        if (!fields.on_device)
+            return measure_host_extent(fields, skip_positions ? 3 : 0, channels);
+        // A staged snapshot is already bound to its upload stream.
+        if (plan == HostPlan::Resident)
+            return measure_extent(fields, options.chunk, skip_positions ? 3 : 0, channels);
+        ExecutionStream stream;
+        const StreamBinding binding(stream);
+        return measure_extent(fields, options.chunk, skip_positions ? 3 : 0, channels);
+    }();
     Extent grid = measured;
     if (options.domain) {
         std::copy_n(domain.lo, 3, grid.lo);
@@ -669,31 +745,110 @@ std::vector<uint8_t> compress_chunks(const Fields &fields, const Options &option
     }
 
     const int concurrency = static_cast<int>(std::min<uint64_t>(options.streams, chunks));
-    return with_allocation_retry(concurrency, [&](int workers) {
-        auto file = begin_file(options, fields.n, static_cast<uint32_t>(chunks));
+    auto encode_file = [&](int workers, bool prefetch) {
+        // Transfer ownership only on the first attempt. An allocation
+        // retry cannot read the previous attempt's device pointers.
+        const bool prepared = bool(first.stream);
+        auto file = begin_file(options, fields.n, chunks);
+        // Join any outstanding checksum before destroying the archive on error.
+        PendingChunkCrc pending_crc;
+        OutputPreparation output_preparation(file, chunks, workers == 1);
+        auto make_input = [&](size_t index) {
+            const uint64_t offset = uint64_t(index) * options.chunk;
+            const uint32_t count = std::min<uint64_t>(options.chunk, fields.n - offset);
+            return InputChunk(fields, offset, count, channels);
+        };
+        std::unique_ptr<ExecutionStream> uploads[2];
+        auto upload = [&](size_t index) {
+            DeviceGuard guard(options.device);
+            const StreamBinding binding(*uploads[index % 2]);
+            auto input = make_input(index);
+            cuda_check(cudaStreamSynchronize(cuda_stream()));
+            return input;
+        };
+        // A pending task is joined before its streams and captures are destroyed.
+        std::future<InputChunk> pending;
+        if (prefetch) {
+            uploads[0] = prepared ? std::move(first.stream) : std::make_unique<ExecutionStream>();
+            uploads[1] = std::make_unique<ExecutionStream>();
+            if (!prepared)
+                pending = std::async(std::launch::async | std::launch::deferred, upload, 0);
+        }
         process_chunks(chunks, workers, options.device, [&](size_t i) {
             const uint64_t offset = uint64_t(i) * options.chunk;
             const uint32_t n = std::min<uint64_t>(options.chunk, fields.n - offset);
-            const InputChunk input(fields, offset, n, channels);
+            const InputChunk input = prepared && i == 0 ? InputChunk(first.device, 0, n, channels) :
+                                     prefetch ? pending.get() : make_input(i);
+            if (prefetch && i + 1 < chunks)
+                pending = std::async(std::launch::async | std::launch::deferred, upload, i + 1);
+            OutputPreparation *preparation = workers == 1 || i == 0 ? &output_preparation : nullptr;
+            if (preparation)
+                preparation->begin(static_cast<uint32_t>(i));
             if (options.mode == Mode::Fast) {
                 return position.bits + velocity.key_bits <= 32 ?
-                    encode_fast_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.tile, options.entropy) :
-                    encode_fast_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.tile, options.entropy);
+                    encode_fast_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.tile, options.entropy, preparation) :
+                    encode_fast_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.tile, options.entropy, preparation);
             }
             return position.bits + velocity.key_bits <= 32 ?
-                encode_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.entropy) :
-                encode_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.entropy);
+                encode_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.entropy, preparation) :
+                encode_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.entropy, preparation);
         }, [&](size_t i, const Chunk &chunk) {
-            append_chunk(file, static_cast<uint32_t>(i), static_cast<uint32_t>(chunks), chunk);
-        });
+            OutputPreparation *preparation = workers == 1 || i == 0 ? &output_preparation : nullptr;
+            append_chunk(file, static_cast<uint32_t>(i), chunks, chunk,
+                         prefetch || (host_pipeline && fields.on_device) ? &pending_crc : nullptr, preparation);
+            // Finish all input readers before the next iteration can reuse this slot.
+            if (prefetch)
+                cuda_check(cudaStreamSynchronize(cuda_stream()));
+        }, std::move(first.stream));
         return file;
-    });
+    };
+
+    if (host_pipeline && plan == HostPlan::Split) {
+        try {
+            return encode_file(1, true);
+        } catch (const CudaError &error) {
+            if (error.code != cudaErrorMemoryAllocation)
+                throw;
+            cudaGetLastError();
+            // Retry the complete archive with one input buffer and the same global extent.
+            return encode_file(1, false);
+        }
+    }
+    return with_allocation_retry(concurrency, [&](int workers) { return encode_file(workers, false); });
+}
+
+HostPlan host_plan(uint64_t rows, uint32_t chunks, int channels, const Options &options, bool prefetch) {
+    size_t free_bytes, total_bytes;
+    detail::cuda_check(cudaMemGetInfo(&free_bytes, &total_bytes));
+    // Keep room for active chunks and HIGH's radix-sort workspace. The
+    // estimate screens out oversized snapshots before any transfer. Actual
+    // workspace can vary with the input, including the number of exceptions.
+    const unsigned workers = std::min<uint32_t>(options.streams, chunks);
+    const uint64_t active_rows = std::min(rows, uint64_t(workers) * options.chunk);
+    const uint64_t bytes_per_active_row = options.mode == Mode::High ? 64 : 32;
+    const uint64_t workspace = workers * (64ull << 20) + bytes_per_active_row * active_rows;
+    const size_t input_bytes_per_row = channels * sizeof(float);
+    if (free_bytes <= workspace)
+        return HostPlan::Stream;
+    const uint64_t capacity = (free_bytes - workspace) / input_bytes_per_row;
+    // Multi-stream FAST XYZ can overlap uploads with encoding once the
+    // first batch is full. Avoid serializing all transfers ahead of it.
+    if (channels == 3 && options.mode == Mode::Fast && workers > 1 &&
+        chunks > workers && active_rows <= capacity)
+        return HostPlan::Split;
+    if (rows <= capacity)
+        return HostPlan::Resident;
+
+    // Split only when the existing slots fit, and the CPU has at least
+    // one more chunk to scan concurrently with the first upload.
+    const uint64_t slots = prefetch ? 2 : workers;
+    if (channels == 6 && !(options.domain && options.eb_mode == EbMode::Abs) &&
+        rows >= 2ull * options.chunk && slots * options.chunk <= capacity)
+        return HostPlan::Split;
+    return HostPlan::Stream;
 }
 
 } // namespace
-} // namespace hpz::detail
-
-namespace hpz {
 
 std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
     using namespace detail;
@@ -728,45 +883,30 @@ std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
     const DeviceGuard device(options.device);
     if (fields.on_device)
         cuda_check(cudaStreamSynchronize(nullptr));
-    const int first = options.domain && options.eb_mode == EbMode::Abs ? 3 : 0;
-    if (first == channels)
-        return compress_chunks(fields, options, domain, {}, chunks, channels);
-
-    if (fields.on_device) {
-        ExecutionStream stream;
-        const StreamBinding binding(stream);
-        const auto measured = device_extent(fields, options.chunk, first, channels);
-        return compress_chunks(fields, options, domain, measured, chunks, channels);
-    }
-
-    // FAST XYZ already scans on the host. For other inputs, keep the upload
-    // alive across the global reduction and all workers if VRAM permits.
-    if (!options.positions_only || options.mode == Mode::High) {
-        size_t available, total;
-        cuda_check(cudaMemGetInfo(&available, &total));
-        // Leave at least half the free memory for concurrent encoder scratch.
-        if (fields.n <= available / 2 / sizeof(float) / channels) {
-            try {
-                ExecutionStream stream;
-                const StreamBinding binding(stream);
-                const InputChunk input(fields, 0, fields.n, channels);
-                const auto view = input.view();
-                const Fields resident{view.data[0], view.data[1], view.data[2], view.data[3],
-                                      view.data[4], view.data[5], fields.n, true};
-                // The extrema download completes the upload before any worker reads it.
-                const auto measured = device_extent(resident, options.chunk, first, channels);
-                return compress_chunks(resident, options, domain, measured, chunks, channels);
-            } catch (const CudaError &error) {
-                if (error.code != cudaErrorMemoryAllocation)
-                    throw;
-                // Memory availability can change after the check. Release the
-                // snapshot and fall back to bounded per-worker input buffers.
-                cudaGetLastError();
-            }
+    const bool host_pipeline = !fields.on_device && channels == 6 && chunks > 1 &&
+                               options.streams == 1 && options.mode == Mode::Fast &&
+                               options.entropy == Entropy::Token && options.eb_mode == EbMode::Rel &&
+                               options.tile == 4096;
+    const auto chunk_count = static_cast<uint32_t>(chunks);
+    const bool needs_extent = !(channels == 3 && options.domain && options.eb_mode == EbMode::Abs);
+    const auto plan = !fields.on_device && needs_extent ?
+        host_plan(fields.n, chunk_count, channels, options, host_pipeline) : HostPlan::Stream;
+    if (plan == HostPlan::Resident) {
+        try {
+            ExecutionStream stream;
+            const StreamBinding binding(stream);
+            const InputChunk input(fields, 0, static_cast<size_t>(fields.n), channels);
+            return compress_input(input.device_fields(fields.n), options, domain, chunk_count,
+                                  channels, host_pipeline, plan);
+        } catch (const CudaError &error) {
+            if (error.code != cudaErrorMemoryAllocation)
+                throw;
+            // Release the staged input before retrying with bounded chunk buffers.
+            cudaGetLastError();
         }
     }
-    const auto measured = host_extent(fields, first, channels);
-    return compress_chunks(fields, options, domain, measured, chunks, channels);
+    return compress_input(fields, options, domain, chunk_count, channels, host_pipeline,
+                          plan == HostPlan::Split ? plan : HostPlan::Stream);
 }
 
 void decompress(const uint8_t *buf, size_t len, float *out[6], bool out_on_device) {
