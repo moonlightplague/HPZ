@@ -22,6 +22,11 @@ float ordered_to_float(uint32_t key) {
 using OrderedRange = std::pair<uint32_t, uint32_t>;
 using OrderedExtent = std::array<OrderedRange, 6>;
 
+// Let GCC vectorize unsigned min/max with AVX2 on supported CPUs while
+// retaining a baseline implementation for older hosts.
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 7 && defined(__x86_64__) && defined(__GLIBC__)
+__attribute__((target_clones("avx2", "default")))
+#endif
 OrderedRange field_extent(const float *values, uint64_t count) {
     uint32_t lower = UINT32_MAX;
     uint32_t upper = 0;

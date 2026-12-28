@@ -34,6 +34,11 @@ public:
 
     Channels<const float> view() const { return fields_; }
 
+    Fields device_fields(size_t count) const {
+        const auto &p = fields_.data;
+        return {p[0], p[1], p[2], p[3], p[4], p[5], count, true};
+    }
+
 private:
     Channels<const float> fields_;
 };
@@ -101,7 +106,9 @@ __global__ void range_kernel(Channels<const float> input, uint32_t n, uint32_t *
     for (int axis = First; axis < Last; ++axis) {
         const auto reduced = Reduce(storage).Reduce(local[axis - First], MergeRanges{});
         if (threadIdx.x == 0) {
-            atomicMin(range + 2 * axis, reduced.lo);
+            // Complementing the lower key reverses its order. Both
+            // reductions can now start at zero without a host upload.
+            atomicMax(range + 2 * axis, ~reduced.lo);
             atomicMax(range + 2 * axis + 1, reduced.hi);
         }
         __syncthreads();
@@ -125,10 +132,9 @@ inline Extent measure_extent(const Fields &fields, uint32_t chunk_size, int firs
     Extent extent;
     if (first == channels)
         return extent;
-    uint32_t range[12] = {UINT32_MAX, 0, UINT32_MAX, 0, UINT32_MAX, 0,
-                          UINT32_MAX, 0, UINT32_MAX, 0, UINT32_MAX, 0};
+    uint32_t range[12];
     DeviceBuffer<uint32_t> device_range(12);
-    device_range.upload(range, 12);
+    cuda_zero(device_range.get(), sizeof(range));
     for (uint64_t offset = 0; offset < fields.n; offset += chunk_size) {
         const uint32_t n = std::min<uint64_t>(fields.n - offset, chunk_size);
         const InputChunk input(fields, offset, n, channels);
@@ -141,7 +147,7 @@ inline Extent measure_extent(const Fields &fields, uint32_t chunk_size, int firs
     }
     device_range.download(range, 12);
     for (int axis = first; axis < channels; ++axis) {
-        extent.lo[axis] = ordered_float(range[2 * axis]);
+        extent.lo[axis] = ordered_float(~range[2 * axis]);
         extent.hi[axis] = ordered_float(range[2 * axis + 1]);
         if (!std::isfinite(extent.lo[axis]) || !std::isfinite(extent.hi[axis]))
             throw std::invalid_argument("Particle fields must contain finite values");

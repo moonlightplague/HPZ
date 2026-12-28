@@ -85,10 +85,21 @@ six-field inputs, all error-bound modes, and all supported stream counts.
 Device input uses its existing buffers directly. A fixed position domain
 with an absolute error bound lets HPZ skip the position range scan.
 
-For larger host inputs, HPZ scans the required fields on the CPU and uploads
-each chunk for encoding. Large six-field scans partition rows across workers
-when this allows more parallelism than scanning one field per worker. With `--fast --entropy token -m rel --tile 4096 --streams 1`
-and six fields spanning multiple chunks, HPZ prefetches the next chunk
+For larger host inputs, HPZ checks whether the active chunk buffers fit
+alongside the encoder workspace. When all six ranges are needed and at least
+two full chunks are present, it can upload the first chunk and reduce its
+ranges on the GPU while the CPU scans the remaining rows. Encoding reuses
+the first upload in its original slot. Only the twelve extrema (48 bytes)
+come back from this GPU range pass. HPZ merges the two results before
+computing a single quantization grid for all chunks.
+
+If the slots do not fit the estimate, or only some ranges are needed,
+HPZ scans the required fields on the CPU before streaming the chunks.
+Large six-field scans partition rows across workers. GCC builds on x86-64
+with glibc can select an AVX2 scan at runtime on supported processors.
+
+With `--fast --entropy token -m rel --tile 4096 --streams 1`
+and a split range scan, HPZ prefetches the next chunk
 during encoding and overlaps CRC32 with the next chunk's encoding. The
 prefetch buffer needs up to 24 bytes per configured chunk particle.
 

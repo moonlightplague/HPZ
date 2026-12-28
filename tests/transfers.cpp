@@ -12,11 +12,15 @@
 
 namespace {
 
-enum class Memory { Available, Limited, FailAllocation };
+enum class Memory { Available, Limited, FailAllocation, Partial };
 Memory memory;
+size_t partial_bytes;
 uintptr_t input_begin, input_end;
 std::atomic<size_t> uploaded{}, copies{};
 std::atomic<bool> fail_next{};
+std::atomic<unsigned> range_reads{}, chunk_allocations{};
+unsigned fail_chunk{};
+constexpr uint32_t chunk = 1u << 20;
 
 void check(bool ok, const char *message) {
     if (!ok)
@@ -33,12 +37,16 @@ extern "C" cudaError_t __wrap_cudaMemcpyAsync(void *dst, const void *src, size_t
         uploaded += bytes;
         ++copies;
     }
+    if (kind == cudaMemcpyDeviceToHost && bytes == 12 * sizeof(uint32_t) && copies == 6)
+        ++range_reads;
     return __real_cudaMemcpyAsync(dst, src, bytes, kind, stream);
 }
 
 extern "C" cudaError_t __wrap_cudaMemGetInfo(size_t *available, size_t *total) {
     *total = size_t(1) << 30;
     *available = memory == Memory::Limited ? 0 : *total;
+    if (memory == Memory::Partial)
+        *available = partial_bytes;
     return cudaSuccess;
 }
 
@@ -46,7 +54,69 @@ extern "C" cudaError_t __real_cudaMallocAsync(void **, size_t, cudaStream_t);
 extern "C" cudaError_t __wrap_cudaMallocAsync(void **ptr, size_t bytes, cudaStream_t stream) {
     if (fail_next.exchange(false))
         return cudaErrorMemoryAllocation;
+    if (bytes == 6 * sizeof(float) * chunk && ++chunk_allocations == fail_chunk)
+        return cudaErrorMemoryAllocation;
     return __real_cudaMallocAsync(ptr, bytes, stream);
+}
+
+static void split_ranges() {
+    const size_t n = 3 * chunk + 37;
+    std::vector<float> data(6 * n);
+    for (size_t i = 0; i < data.size(); ++i)
+        data[i] = float(int(i % 101) - 50);
+    float *p = data.data();
+    input_begin = reinterpret_cast<uintptr_t>(p);
+    input_end = input_begin + data.size() * sizeof(float);
+    // Test both signed-zero tie directions and extrema unique to each part.
+    std::fill_n(p, chunk, -0.0f);
+    std::fill(p + chunk, p + n, 0.0f);
+    std::fill_n(p + n, chunk, 0.0f);
+    std::fill(p + n + chunk, p + 2 * n, -0.0f);
+    p[2 * n] = -128;
+    p[3 * n - 1] = 128;
+    p[3 * n] = 512;
+    data.back() = -512;
+    const hpz::Fields fields{p, p + n, p + 2 * n, p + 3 * n, p + 4 * n, p + 5 * n, n};
+    hpz::Options options;
+    options.chunk = chunk;
+    auto encode = [&](Memory mode, unsigned fail = 0) {
+        memory = mode;
+        fail_chunk = fail;
+        chunk_allocations = range_reads = 0;
+        uploaded = copies = 0;
+        return hpz::compress(fields, options);
+    };
+    const auto expected = encode(Memory::Available);
+    check(copies == 6, "Expected complete staging");
+    for (int workers : {1, 2, 3}) {
+        options.streams = workers;
+        const unsigned slots = std::max(workers, 2);
+        partial_bytes = (96 * workers + 24 * slots) * size_t(chunk);
+        check(encode(Memory::Partial) == expected, "Split extrema changed archive");
+        check(range_reads == 1 && copies == 24 && uploaded == data.size() * sizeof(float),
+              "Expected one GPU prefix reduction and a single upload per field and chunk");
+        check(chunk_allocations == slots, "First upload must reuse a worker or prefetch slot");
+        check(encode(Memory::Limited) == expected && !range_reads, "CPU fallback changed archive");
+        if (workers == 1)
+            check(chunk_allocations == 1, "Do not allocate a second slot on a tight memory budget");
+    }
+    options.streams = 1;
+    partial_bytes = 144 * size_t(chunk);
+    check(encode(Memory::Partial, 1) == expected && !range_reads && chunk_allocations >= 2,
+          "Failed prefix allocation must fall back to CPU");
+    check(encode(Memory::Partial, 2) == expected && range_reads == 1 && chunk_allocations >= 3,
+          "Failed prefetch must discard stale input and reuse the merged extent");
+    for (size_t i : {size_t(0), n - 1}) {
+        const float saved = p[i];
+        p[i] = std::numeric_limits<float>::quiet_NaN();
+        try {
+            encode(Memory::Partial);
+            throw std::runtime_error("Split scan accepted a nonfinite value");
+        } catch (const std::invalid_argument &) {
+            check(copies == 6, "Invalid input should stop after the first chunk");
+        }
+        p[i] = saved;
+    }
 }
 
 int main() {
@@ -54,6 +124,7 @@ int main() {
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
         return 77;
     try {
+        split_ranges();
         hpz::Options options;
         options.chunk = 1u << 20;
         const size_t n = options.chunk + 37;
