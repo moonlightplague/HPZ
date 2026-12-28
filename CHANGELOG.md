@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Overlap FAST XYZ range measurement with the first upload on multi-stream
+  inputs larger than one batch. Partition large CPU scans across rows and
+  restore GCC vectorization without the OpenMP dependency.
+
 - Join output preparation before committing a pending chunk checksum, including
   when the next chunk is the last in the file.
 

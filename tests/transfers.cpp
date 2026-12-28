@@ -37,7 +37,7 @@ extern "C" cudaError_t __wrap_cudaMemcpyAsync(void *dst, const void *src, size_t
         uploaded += bytes;
         ++copies;
     }
-    if (kind == cudaMemcpyDeviceToHost && bytes == 12 * sizeof(uint32_t) && copies == 6)
+    if (kind == cudaMemcpyDeviceToHost && bytes == 12 * sizeof(uint32_t) && (copies == 6 || copies == 3))
         ++range_reads;
     return __real_cudaMemcpyAsync(dst, src, bytes, kind, stream);
 }
@@ -119,6 +119,41 @@ static void split_ranges() {
     }
 }
 
+void split_xyz() {
+    constexpr size_t n = 5 * chunk + 37;
+    std::vector<float> data(3 * n);
+    float *p = data.data();
+    input_begin = reinterpret_cast<uintptr_t>(p);
+    input_end = input_begin + data.size() * sizeof(float);
+    std::fill_n(p, chunk, -0.0f);
+    p[n] = -64;
+    p[2 * n - 1] = 128;
+    for (size_t i = 0; i < n; ++i)
+        p[2 * n + i] = float(i % 113);
+    const hpz::Fields fields{p, p + n, p + 2 * n, nullptr, nullptr, nullptr, n};
+    hpz::Options options;
+    options.positions_only = true;
+    options.chunk = chunk;
+    auto encode = [&](Memory mode) {
+        memory = mode;
+        fail_next = mode == Memory::FailAllocation;
+        uploaded = copies = range_reads = 0;
+        auto file = hpz::compress(fields, options);
+        check(!fail_next && uploaded == data.size() * sizeof(float), "XYZ must upload every field once");
+        return file;
+    };
+    options.streams = 1;
+    const auto expected = encode(Memory::Available);
+    check(copies == 3, "Expected resident XYZ for one stream");
+    options.streams = 3;
+    check(encode(Memory::Available) == expected && copies == 18 && range_reads == 1,
+          "Multi-stream FAST XYZ must reuse the first upload with one global grid");
+    check(encode(Memory::Limited) == expected && copies == 18 && !range_reads,
+          "Partitioned XYZ scan changed the archive");
+    check(encode(Memory::FailAllocation) == expected && copies == 18 && !range_reads,
+          "Failed XYZ prefix allocation must fall back to host scanning");
+}
+
 void prepared_output() {
     memory = Memory::Available;
     input_begin = input_end = 0;
@@ -176,6 +211,7 @@ int main() {
         return 77;
     try {
         split_ranges();
+        split_xyz();
         prepared_output();
         hpz::Options options;
         options.chunk = 1u << 20;

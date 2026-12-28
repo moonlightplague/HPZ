@@ -31,9 +31,6 @@ OrderedRange field_extent(const float *values, uint64_t count) {
     uint32_t lower = UINT32_MAX;
     uint32_t upper = 0;
     // Match the CUDA range scan, including signed zero and nonfinite values.
-#ifdef _OPENMP
-#pragma omp simd reduction(min:lower) reduction(max:upper)
-#endif
     for (uint64_t i = 0; i < count; ++i) {
         uint32_t bits;
         std::memcpy(&bits, values + i, sizeof(bits));
@@ -44,14 +41,15 @@ OrderedRange field_extent(const float *values, uint64_t count) {
     return {lower, upper};
 }
 
-OrderedExtent partitioned_extent(const float *const columns[6], uint64_t count, unsigned workers) {
+OrderedExtent partitioned_extent(const float *const columns[6], uint64_t count, unsigned workers,
+                                 int first, int channels) {
     const uint64_t block = count / workers;
     const unsigned tail = count % workers;
     auto scan = [&](unsigned worker) {
         const uint64_t start = block * worker + std::min(worker, tail);
         const uint64_t length = block + (worker < tail);
-        OrderedExtent ranges;
-        for (size_t axis = 0; axis < ranges.size(); ++axis)
+        OrderedExtent ranges{};
+        for (int axis = first; axis < channels; ++axis)
             ranges[axis] = field_extent(columns[axis] + start, length);
         return ranges;
     };
@@ -63,7 +61,7 @@ OrderedExtent partitioned_extent(const float *const columns[6], uint64_t count, 
     auto ranges = scan(0);
     for (auto &task : pending) {
         const auto part = task.get();
-        for (size_t axis = 0; axis < ranges.size(); ++axis) {
+        for (int axis = first; axis < channels; ++axis) {
             ranges[axis].first = std::min(ranges[axis].first, part[axis].first);
             ranges[axis].second = std::max(ranges[axis].second, part[axis].second);
         }
@@ -78,15 +76,13 @@ Extent measure_host_extent(const Fields &fields, int first, int channels) {
     OrderedExtent ranges{};
     constexpr uint64_t rows_per_worker = 1u << 20;
     const uint64_t partitions = 1 + fields.n / rows_per_worker;
-    unsigned workers = 0;
-    if (first == 0 && channels == 6 && partitions > 6) {
-        const unsigned limit = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
-        workers = std::min<uint64_t>(limit, partitions);
-    }
-    // Partition large six-field scans when row splitting can use more
-    // workers than one task per field. Smaller scans keep fewer tasks.
-    if (workers > 6) {
-        ranges = partitioned_extent(columns, fields.n, workers);
+    if (first == channels)
+        return {};
+    const unsigned limit = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
+    const unsigned workers = std::min<uint64_t>(limit, partitions);
+    // Split large scans by row when that uses more workers than one per field.
+    if (workers > static_cast<unsigned>(channels - first)) {
+        ranges = partitioned_extent(columns, fields.n, workers, first, channels);
     } else {
         std::future<OrderedRange> pending[6];
         for (int axis = first; axis < channels; ++axis)

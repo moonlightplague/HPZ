@@ -680,22 +680,24 @@ struct FirstChunk {
     Fields device;
 };
 
-detail::Extent split_extent(const Fields &fields, uint32_t count, FirstChunk &first) {
+detail::Extent split_extent(const Fields &fields, uint32_t count, int channels, FirstChunk &first) {
     using namespace detail;
     const Fields tail{fields.x + count, fields.y + count, fields.z + count,
-                      fields.vx + count, fields.vy + count, fields.vz + count, fields.n - count};
+                      channels == 6 ? fields.vx + count : nullptr,
+                      channels == 6 ? fields.vy + count : nullptr,
+                      channels == 6 ? fields.vz + count : nullptr, fields.n - count};
     first.stream = std::make_unique<ExecutionStream>();
     const StreamBinding binding(*first.stream);
-    auto pending = std::async(std::launch::async | std::launch::deferred, measure_host_extent, tail, 0, 6);
-    first.device = InputChunk(fields, 0, count, 6).device_fields(count);
-    Extent head = measure_extent(first.device, count, 0, 6);
+    auto pending = std::async(std::launch::async | std::launch::deferred, measure_host_extent, tail, 0, channels);
+    first.device = InputChunk(fields, 0, count, channels).device_fields(count);
+    Extent head = measure_extent(first.device, count, 0, channels);
     const Extent rest = pending.get();
     // Both scans reject nonfinite values. Preserve the ordered-bit tie
     // break for -0 and +0 even when they fall in different partitions.
     const auto less = [](float a, float b) {
         return a < b || (a == b && std::signbit(a) && !std::signbit(b));
     };
-    for (int axis = 0; axis < 6; ++axis) {
+    for (int axis = 0; axis < channels; ++axis) {
         head.lo[axis] = std::min(head.lo[axis], rest.lo[axis], less);
         head.hi[axis] = std::max(head.hi[axis], rest.hi[axis], less);
     }
@@ -711,7 +713,7 @@ std::vector<uint8_t> compress_input(const Fields &fields, const Options &options
     const Extent measured = [&] {
         if (plan == HostPlan::Split) {
             try {
-                return split_extent(fields, options.chunk, first);
+                return split_extent(fields, options.chunk, channels, first);
             } catch (const CudaError &error) {
                 if (error.code != cudaErrorMemoryAllocation)
                     throw;
@@ -829,6 +831,11 @@ HostPlan host_plan(uint64_t rows, uint32_t chunks, int channels, const Options &
     if (free_bytes <= workspace)
         return HostPlan::Stream;
     const uint64_t capacity = (free_bytes - workspace) / input_bytes_per_row;
+    // Multi-stream FAST XYZ can overlap uploads with encoding once the
+    // first batch is full. Avoid serializing all transfers ahead of it.
+    if (channels == 3 && options.mode == Mode::Fast && workers > 1 &&
+        chunks > workers && active_rows <= capacity)
+        return HostPlan::Split;
     if (rows <= capacity)
         return HostPlan::Resident;
 

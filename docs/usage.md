@@ -78,24 +78,23 @@ library C++ API uses the caller's pool configuration.
 
 ### Host input pipeline
 
-When the input fields and encoder workspace fit in device memory, HPZ uploads
-the fields once, computes global bounds on the GPU, and encodes from those
-device buffers. This applies to HIGH and FAST, Golomb and Token, three- and
-six-field inputs, all error-bound modes, and all supported stream counts.
+When the input fields and encoder workspace fit in device memory, HPZ normally
+uploads the fields once, computes global bounds on the GPU, and encodes from
+those device buffers.
 Device input uses its existing buffers directly. A fixed position domain
 with an absolute error bound lets HPZ skip the position range scan.
 
-For larger host inputs, HPZ checks whether the active chunk buffers fit
-alongside the encoder workspace. When all six ranges are needed and at least
-two full chunks are present, it can upload the first chunk and reduce its
-ranges on the GPU while the CPU scans the remaining rows. Encoding reuses
-the first upload in its original slot. Only the twelve extrema (48 bytes)
-come back from this GPU range pass. HPZ merges the two results before
-computing a single quantization grid for all chunks.
+FAST XYZ with multiple streams and more chunks than workers prefers to
+stream the input even when the whole snapshot fits. If the active buffers
+and workspace fit, HPZ reduces the first chunk on the GPU while the CPU
+scans the remaining rows. Encoding reuses the first upload and overlaps
+later uploads with encoding. Larger six-field inputs can use the same split
+scan when all six ranges are needed and at least two full chunks are present.
+HPZ merges the extrema before computing a single quantization grid for all chunks.
 
 If the slots do not fit the estimate, or only some ranges are needed,
 HPZ scans the required fields on the CPU before streaming the chunks.
-Large six-field scans partition rows across workers. GCC builds on x86-64
+Large host scans partition rows across up to 16 workers. GCC builds on x86-64
 with glibc can select an AVX2 scan at runtime on supported processors.
 
 With `--fast --entropy token -m rel --tile 4096 --streams 1`

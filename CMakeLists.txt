@@ -10,11 +10,6 @@ target_include_directories(hpz PUBLIC include)
 target_compile_features(hpz PUBLIC cxx_std_17 PRIVATE cuda_std_17)
 target_link_libraries(hpz PRIVATE CUDA::cudart Threads::Threads ZLIB::ZLIB)
 
-find_package(OpenMP QUIET COMPONENTS CXX)
-if(OpenMP_CXX_FOUND)
-    target_link_libraries(hpz PRIVATE OpenMP::OpenMP_CXX)
-endif()
-
 # Use accelerated IEEE CRC32 when available. zlib remains the portable fallback.
 find_package(libdeflate CONFIG QUIET)
 set(HPZ_CRC32_IMPLEMENTATION "zlib")
