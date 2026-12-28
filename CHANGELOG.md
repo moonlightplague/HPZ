@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Prepare large host output buffers in parallel while the GPU encodes data,
+  and write compressed streams directly into the prepared storage.
+
 - Enable libdeflate CRC32 on Linux when only its runtime library is installed,
   and report the selected CRC32 implementation during CMake configuration.
 

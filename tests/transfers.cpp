@@ -119,12 +119,64 @@ static void split_ranges() {
     }
 }
 
+void prepared_output() {
+    memory = Memory::Available;
+    input_begin = input_end = 0;
+    const size_t n = 4 * size_t(chunk) + 37;
+    std::vector<float> data(6 * n);
+    uint32_t state = 12345;
+    for (size_t a = 0; a < 6; ++a) {
+        for (size_t i = 0; i < n; ++i) {
+            state = state * 1664525u + 1013904223u;
+            // The second chunk is more complex than the first, so preparing
+            // output from the previous chunk's size must fall back safely.
+            const uint32_t levels = i >= chunk && i < 2 * size_t(chunk) ? 1000000u : 2000u;
+            data[a * n + i] = float(state % levels) / float(levels);
+        }
+    }
+    float *p = data.data();
+    const hpz::Fields fields{p, p + n, p + 2 * n, p + 3 * n, p + 4 * n, p + 5 * n, n};
+    hpz::Options options;
+    options.chunk = chunk;
+    options.eps_pos = options.eps_vel = 1e-3;
+
+    for (auto mode : {hpz::Mode::Fast, hpz::Mode::High}) {
+        options.mode = mode;
+        options.streams = 1;
+        const auto expected = hpz::compress(fields, options);
+        check(expected.size() > (16u << 20), "Expected output large enough for background preparation");
+        options.streams = 3;
+        check(hpz::compress(fields, options) == expected, "Parallel output preparation changed archive");
+
+        std::vector<float> decoded(6 * n);
+        float *out[6];
+        for (int a = 0; a < 6; ++a)
+            out[a] = decoded.data() + a * n;
+        hpz::decompress_verified(expected.data(), expected.size(), fields, out, options.streams);
+    }
+
+    // A position outside the requested domain fails during encoding.
+    options.mode = hpz::Mode::Fast;
+    options.streams = 1;
+    options.domain = std::array<double, 6>{0, 0.5, 0, 1, 0, 1};
+    bool rejected = false;
+    try {
+        hpz::compress(fields, options);
+    } catch (const std::invalid_argument &) {
+        rejected = true;
+    }
+    check(rejected, "Expected out-of-domain input to fail");
+    options.domain.reset();
+    check(!hpz::compress(fields, options).empty(), "Compression failed after rejected input");
+}
+
 int main() {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
         return 77;
     try {
         split_ranges();
+        prepared_output();
         hpz::Options options;
         options.chunk = 1u << 20;
         const size_t n = options.chunk + 37;

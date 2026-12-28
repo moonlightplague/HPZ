@@ -1,5 +1,6 @@
 #pragma once
 
+#include "output_buffer.hpp"
 #include "velocity.cuh"
 #include "token_entropy.cuh"
 
@@ -238,7 +239,8 @@ void try_token_gaps(Chunk &chunk, const Key *keys, uint64_t budget);
 // With preflight, Token gaps are tried against the planned Golomb size first,
 // and the Golomb Gap stream is written only when Token does not replace it.
 template<class Key, class Gap>
-void encode_velocity_slices(Chunk &chunk, const Key *keys, VelocityPlans plan = {}, bool preflight = false) {
+void encode_velocity_slices(Chunk &chunk, const Key *keys, VelocityPlans plan = {}, bool preflight = false,
+                            OutputPreparation *preparation = nullptr) {
     const uint32_t blocks = superblocks(chunk.n);
     DeviceBuffer<SliceLayout> layout(plan.layouts ? 0 : blocks), offsets(blocks + 1);
     DeviceBuffer<uint8_t> plan_codes(plan.layouts ? 0 : size_t(blocks) * velocity_plan_codes);
@@ -263,6 +265,8 @@ void encode_velocity_slices(Chunk &chunk, const Key *keys, VelocityPlans plan = 
     write_velocity_slices<Key, Gap><<<blocks, slice_threads, 0, cuda_stream()>>>(keys, chunk.n, chunk.velocity,
                                                             plan.codes, offsets.get(), view, token_gaps);
     cuda_check(cudaGetLastError());
+    if (preparation)
+        preparation->ready(chunk);
 }
 
 __device__ inline uint32_t segment_bits(RunStarts starts, uint32_t block, uint32_t word, uint32_t valid) {

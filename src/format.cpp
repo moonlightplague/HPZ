@@ -1,4 +1,10 @@
 #include "internal.hpp"
+#include "output_buffer.hpp"
+
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #ifdef HPZ_LIBDEFLATE_CRC32
 #ifdef HPZ_LIBDEFLATE_RUNTIME
@@ -17,6 +23,7 @@ extern "C" uint32_t libdeflate_crc32(uint32_t crc, const void *buffer, size_t le
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 #include <type_traits>
 
 namespace hpz::detail {
@@ -49,8 +56,8 @@ uint32_t checksum(const uint8_t *data, size_t size) {
 #endif
 }
 
-template<class UInt>
-void put(std::vector<uint8_t> &bytes, UInt value) {
+template<class UInt, class Out = std::vector<uint8_t>>
+void put(Out &bytes, UInt value) {
     static_assert(std::is_unsigned_v<UInt>);
     for (size_t i = 0; i < sizeof(UInt); ++i) {
         bytes.push_back(static_cast<uint8_t>(value));
@@ -58,8 +65,8 @@ void put(std::vector<uint8_t> &bytes, UInt value) {
     }
 }
 
-template<class Float>
-void put_float(std::vector<uint8_t> &bytes, Float value) {
+template<class Float, class Out = std::vector<uint8_t>>
+void put_float(Out &bytes, Float value) {
     std::conditional_t<sizeof(Float) == 4, uint32_t, uint64_t> bits;
     std::memcpy(&bits, &value, sizeof(value));
     put(bytes, bits);
@@ -102,7 +109,8 @@ private:
     size_t remaining_;
 };
 
-void write_stream_header(std::vector<uint8_t> &file, const Stream &stream, uint8_t id,
+template<class Out>
+void write_stream_header(Out &file, const Stream &stream, uint8_t id,
                          uint8_t width, uint32_t count, bool sliced = false) {
     put(file, id);
     put(file, width);
@@ -147,12 +155,12 @@ StreamHeader read_stream_header(Reader &reader, uint8_t id, uint8_t width, uint3
     return {blocks, codes, words, false};
 }
 
-template<class T>
-void write_words(std::vector<uint8_t> &file, const std::vector<T> &words) {
+template<class T, class Out>
+void write_words(Out &file, const std::vector<T> &words) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     if (!words.empty()) {
         const auto *bytes = reinterpret_cast<const uint8_t *>(words.data());
-        file.insert(file.end(), bytes, bytes + words.size() * sizeof(T));
+        file.append(bytes, words.size() * sizeof(T));
     }
 #else
     for (T word : words)
@@ -175,10 +183,11 @@ std::vector<T> read_words(Reader &reader, size_t count) {
     return words;
 }
 
-void write_stream(std::vector<uint8_t> &file, const Stream &stream) {
+template<class Out>
+void write_stream(Out &file, const Stream &stream) {
     if (stream.device_sizes) {
         const size_t offset = file.size();
-        file.resize(offset + stream_bytes(stream));
+        file.extend_for_download(stream_bytes(stream));
         stream.encoded->download_bytes(file.data() + offset, stream.padding(), stream_bytes(stream));
         return;
     }
@@ -186,7 +195,7 @@ void write_stream(std::vector<uint8_t> &file, const Stream &stream) {
     write_words(file, stream.sizes);
     if (stream.word_count) {
         const size_t offset = file.size();
-        file.resize(offset + stream.word_count * sizeof(uint32_t));
+        file.extend_for_download(stream.word_count * sizeof(uint32_t));
         stream.encoded->download(file.data() + offset, stream.word_count);
     }
 }
@@ -245,9 +254,262 @@ void PendingChunkCrc::finish(std::vector<uint8_t> &file) {
     }
 }
 
+namespace {
+
+constexpr size_t preparation_threshold = 4u << 20;
+
+size_t payload_size(const Chunk &chunk) {
+    size_t bytes = stream_bytes(chunk.cells) + stream_bytes(chunk.counts) + stream_bytes(chunk.gaps) +
+                   chunk.totals.size() * 4 + chunk.tile_runs.size() * 2 + chunk.exceptions.size() * 9;
+    for (const Stream &stream : chunk.residuals)
+        bytes += stream_bytes(stream);
+    return bytes;
+}
+
+size_t chunk_header_bytes(const Chunk &chunk) {
+    const size_t streams = chunk.scheme == Scheme::Multiset ? 6 : chunk.scheme == Scheme::Position ? 2 : 5;
+    size_t bytes = chunk_header_size + streams * 22;
+    if (chunk.tile)
+        bytes += 2 * 4;
+    if (chunk.scheme != Scheme::Position && chunk.sliced_velocities)
+        bytes += (streams - 2) * 4;
+    return bytes;
+}
+
+void prefault(uint8_t *data, size_t bytes) {
+    if (!bytes)
+        return;
+#if defined(__linux__) && defined(MADV_POPULATE_WRITE)
+    const long page_size = sysconf(_SC_PAGESIZE);
+    if (page_size <= 0)
+        return;
+    const size_t page = static_cast<size_t>(page_size);
+    const uintptr_t begin = (reinterpret_cast<uintptr_t>(data) + page - 1) & ~uintptr_t(page - 1);
+    const uintptr_t end = reinterpret_cast<uintptr_t>(data + bytes) & ~uintptr_t(page - 1);
+    if (end <= begin)
+        return;
+
+    const size_t pages = (end - begin) / page;
+    const unsigned hardware = std::max(1u, std::thread::hardware_concurrency());
+    const unsigned workers = static_cast<unsigned>(std::min<size_t>(
+        std::min(4u, hardware), std::max<size_t>(1, bytes / preparation_threshold)));
+    auto populate = [=](unsigned worker) {
+        const size_t first = pages * worker / workers;
+        const size_t last = pages * (worker + 1) / workers;
+        if (last > first)
+            madvise(reinterpret_cast<void *>(begin + first * page), (last - first) * page, MADV_POPULATE_WRITE);
+    };
+    std::vector<std::thread> helpers;
+    try {
+        helpers.reserve(workers - 1);
+        for (unsigned worker = 1; worker < workers; ++worker)
+            helpers.emplace_back(populate, worker);
+    } catch (...) {
+        // Prefaulting is optional; the normal initialization below still works.
+    }
+    const unsigned launched = static_cast<unsigned>(helpers.size()) + 1;
+    populate(0);
+    for (auto &helper : helpers)
+        helper.join();
+    for (unsigned worker = launched; worker < workers; ++worker)
+        populate(worker);
+#else
+    (void)data;
+#endif
+}
+
+// Write into storage initialized by the background task without zeroing it again.
+class ArchiveWriter {
+public:
+    explicit ArchiveWriter(std::vector<uint8_t> &file) : file_(file) {}
+    ArchiveWriter(std::vector<uint8_t> &file, size_t start) : file_(file), cursor_(start), fixed_(true) {}
+
+    size_t size() const { return fixed_ ? cursor_ : file_.size(); }
+    uint8_t *data() { return file_.data(); }
+
+    void push_back(uint8_t value) {
+        if (fixed_) {
+            check(1);
+            file_[cursor_++] = value;
+        } else {
+            file_.push_back(value);
+        }
+    }
+
+    void append(const uint8_t *source, size_t bytes) {
+        if (!bytes)
+            return;
+        if (fixed_) {
+            check(bytes);
+            std::memcpy(file_.data() + cursor_, source, bytes);
+            cursor_ += bytes;
+        } else {
+            file_.insert(file_.end(), source, source + bytes);
+        }
+    }
+
+    void resize(size_t size) {
+        if (fixed_) {
+            if (size < cursor_ || size > file_.size())
+                throw std::logic_error("Invalid prepared HPZ output range");
+            std::fill(file_.begin() + cursor_, file_.begin() + size, uint8_t(0));
+            cursor_ = size;
+        } else {
+            file_.resize(size);
+        }
+    }
+
+    void extend_for_download(size_t bytes) {
+        if (fixed_) {
+            check(bytes);
+            cursor_ += bytes;
+        } else {
+            file_.resize(file_.size() + bytes);
+        }
+    }
+
+private:
+    void check(size_t bytes) const {
+        if (bytes > file_.size() - cursor_)
+            throw std::logic_error("Prepared HPZ output is too small");
+    }
+
+    std::vector<uint8_t> &file_;
+    size_t cursor_{};
+    bool fixed_{};
+};
+
+} // namespace
+
+OutputPreparation::~OutputPreparation() {
+    discard();
+}
+
+void OutputPreparation::begin(uint32_t index) {
+    discard();
+    index_ = index;
+    if (index > 0 && sequential_ && previous_ >= preparation_threshold) {
+        // Later chunks usually have a similar compressed size. Prepare their
+        // storage from the beginning of encoding, within the reserved capacity.
+        const size_t margin = previous_ / 16;
+        start(previous_ + margin);
+    }
+}
+
+void OutputPreparation::ready(const Chunk &chunk) {
+    if (started_ || (index_ > 0 && !sequential_))
+        return;
+    const size_t header = chunk_header_bytes(chunk);
+    const size_t payload = payload_size(chunk);
+    if (payload > std::numeric_limits<size_t>::max() - header)
+        return;
+    start(header + payload);
+}
+
+void OutputPreparation::start(size_t bytes) {
+    if (started_ || bytes < preparation_threshold)
+        return;
+    start_ = file_.size();
+    if (bytes > file_.max_size() - start_)
+        return;
+
+    try {
+        if (index_ == 0) {
+            const size_t prefix = start_;
+            const uint32_t chunks = chunks_;
+            task_ = std::async(std::launch::async, [prefix, bytes, chunks] {
+                std::vector<uint8_t> output;
+                const size_t required = prefix + bytes;
+                size_t capacity = required;
+                if (chunks > 1 && bytes <= (output.max_size() - prefix) / chunks)
+                    capacity = prefix + size_t(chunks) * bytes;
+                try {
+                    output.reserve(capacity);
+                } catch (const std::bad_alloc &) {
+                    if (capacity == required)
+                        throw;
+                    output.reserve(required);
+                }
+                prefault(output.data() + prefix, bytes);
+                output.resize(required);
+                return output;
+            });
+        } else {
+            const size_t available = file_.capacity() - start_;
+            if (bytes > available)
+                return;
+            std::vector<uint8_t> *file = &file_;
+            const size_t begin = start_;
+            // The pending checksum reads only previously written bytes. This
+            // task initializes disjoint storage and never reallocates the file.
+            extended_ = true;
+            task_ = std::async(std::launch::async, [file, begin, bytes] {
+                prefault(file->data() + begin, bytes);
+                file->resize(begin + bytes);
+                return std::vector<uint8_t>();
+            });
+        }
+        started_ = true;
+    } catch (...) {
+        // Preparing output is an optimization. The normal writer can allocate
+        // the archive and report any allocation error itself.
+        if (index_ > 0)
+            extended_ = false;
+    }
+}
+
+void OutputPreparation::discard() {
+    if (task_.valid()) {
+        try {
+            task_.get();
+        } catch (...) {
+        }
+    }
+    if (extended_) {
+        file_.resize(start_);
+        extended_ = false;
+    }
+    started_ = false;
+}
+
+bool OutputPreparation::finish(size_t required) {
+    if (!started_)
+        return false;
+    try {
+        std::vector<uint8_t> output = task_.get();
+        started_ = false;
+        if (index_ == 0) {
+            if (file_.size() == start_ && output.size() >= start_ && required <= output.size() - start_) {
+                std::copy(file_.begin(), file_.end(), output.begin());
+                file_.swap(output);
+                return true;
+            }
+            return false;
+        }
+        if (file_.size() >= start_ && required <= file_.size() - start_) {
+            extended_ = false;
+            return true;
+        }
+    } catch (...) {
+        started_ = false;
+    }
+    if (extended_) {
+        file_.resize(start_);
+        extended_ = false;
+    }
+    return false;
+}
+
 void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, const Chunk &chunk,
-                  PendingChunkCrc *pending_crc) {
-    const size_t start = file.size();
+                  PendingChunkCrc *pending_crc, OutputPreparation *preparation) {
+    const size_t expected_payload = payload_size(chunk);
+    const size_t expected_header = chunk_header_bytes(chunk);
+    const bool prepared = preparation &&
+                          expected_payload <= std::numeric_limits<size_t>::max() - expected_header &&
+                          preparation->finish(expected_header + expected_payload);
+    const size_t start = prepared ? preparation->start_offset() : file.size();
+    ArchiveWriter writer = prepared ? ArchiveWriter(file, start) : ArchiveWriter(file);
+
     const PositionParams &position = chunk.position;
     const VelocityParams &velocity = chunk.velocity;
     const bool has_velocity = chunk.scheme != Scheme::Position;
@@ -255,88 +517,92 @@ void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, c
     const uint32_t residual_count = multiset ? chunk.segments : chunk.n;
     const uint8_t gap_width = velocity.key_bits <= 32 ? 4 : 8;
 
-    put(file, chunk.n);
-    put(file, chunk.runs);
-    put(file, chunk.segments);
-    put(file, static_cast<uint8_t>(chunk.scheme));
-    put<uint8_t>(file, position.bits + velocity.key_bits <= 32 ? 4 : 8);
-    put(file, position.bits);
-    put(file, velocity.key_bits);
-    put(file, velocity.shift);
-    put(file, velocity.bits);
-    put<uint8_t>(file, chunk.tile ? 1 : 0);
+    put(writer, chunk.n);
+    put(writer, chunk.runs);
+    put(writer, chunk.segments);
+    put(writer, static_cast<uint8_t>(chunk.scheme));
+    put<uint8_t>(writer, position.bits + velocity.key_bits <= 32 ? 4 : 8);
+    put(writer, position.bits);
+    put(writer, velocity.key_bits);
+    put(writer, velocity.shift);
+    put(writer, velocity.bits);
+    put<uint8_t>(writer, chunk.tile ? 1 : 0);
     const uint8_t tokens = (chunk.cells.token ? token_cell : 0) | (chunk.counts.token ? token_count : 0) |
                            (chunk.gaps.token ? token_gap : 0);
-    put<uint8_t>(file, (chunk.sliced_velocities ? sliced_velocity_flag : 0) | (tokens ? token_stream_flag : 0));
-    put(file, chunk.tile);
+    put<uint8_t>(writer, (chunk.sliced_velocities ? sliced_velocity_flag : 0) | (tokens ? token_stream_flag : 0));
+    put(writer, chunk.tile);
 
     for (float lo : position.lo)
-        put_float(file, lo);
+        put_float(writer, lo);
     for (float step : position.step)
-        put_float(file, step);
+        put_float(writer, step);
     for (float step : velocity.step)
-        put_float(file, step);
+        put_float(writer, step);
     for (float bound : position.bound)
-        put_float(file, bound);
+        put_float(writer, bound);
     for (float bound : velocity.bound)
-        put_float(file, bound);
+        put_float(writer, bound);
     for (int32_t offset : velocity.offset)
-        put(file, static_cast<uint32_t>(offset));
+        put(writer, static_cast<uint32_t>(offset));
     for (uint32_t limit : position.cmax)
-        put(file, limit);
+        put(writer, limit);
     for (int i = 0; i < 3; ++i)
-        put<uint32_t>(file, 0); // Cell bases.
-    put(file, static_cast<uint32_t>(chunk.exceptions.size()));
-    put<uint8_t>(file, multiset ? 6 : (has_velocity ? 5 : 2));
+        put<uint32_t>(writer, 0); // Cell bases.
+    put(writer, static_cast<uint32_t>(chunk.exceptions.size()));
+    put<uint8_t>(writer, multiset ? 6 : (has_velocity ? 5 : 2));
     if (tokens)
-        put(file, tokens);
-    file.resize(start + chunk_header_size);
+        put(writer, tokens);
+    writer.resize(start + chunk_header_size);
 
-    write_stream_header(file, chunk.cells, 0, 8, chunk.runs, chunk.tile != 0);
-    write_stream_header(file, chunk.counts, 1, 4, chunk.runs, chunk.tile != 0);
+    write_stream_header(writer, chunk.cells, 0, 8, chunk.runs, chunk.tile != 0);
+    write_stream_header(writer, chunk.counts, 1, 4, chunk.runs, chunk.tile != 0);
     if (has_velocity) {
         for (uint8_t axis = 0; axis < 3; ++axis)
-            write_stream_header(file, chunk.residuals[axis], axis + 2, 4, residual_count, chunk.sliced_velocities);
+            write_stream_header(writer, chunk.residuals[axis], axis + 2, 4, residual_count, chunk.sliced_velocities);
     }
     if (multiset)
-        write_stream_header(file, chunk.gaps, 5, gap_width, chunk.n - chunk.segments, chunk.sliced_velocities);
+        write_stream_header(writer, chunk.gaps, 5, gap_width, chunk.n - chunk.segments, chunk.sliced_velocities);
 
     // Estimate the final size from the first chunk before downloading its
     // payload. Fall back to geometric growth for uneven chunks.
-    size_t bytes = stream_bytes(chunk.cells) + stream_bytes(chunk.counts) + stream_bytes(chunk.gaps) +
-                   chunk.totals.size() * 4 + chunk.tile_runs.size() * 2 + chunk.exceptions.size() * 9;
-    for (const Stream &stream : chunk.residuals)
-        bytes += stream_bytes(stream);
-    if (bytes > file.max_size() - file.size())
+    size_t bytes = payload_size(chunk);
+    if (bytes > file.max_size() - writer.size())
         throw std::length_error("HPZ file is too large");
-    const size_t chunk_bytes = file.size() - start + bytes;
-    if (index == 0 && chunks > 1 && chunk_bytes <= (file.max_size() - start) / chunks) {
+    const size_t chunk_bytes = writer.size() - start + bytes;
+    if (!prepared && index == 0 && chunks > 1 && chunk_bytes <= (file.max_size() - start) / chunks) {
         try {
             file.reserve(start + chunks * chunk_bytes);
         } catch (const std::bad_alloc &) {
             // An unusually large first chunk can overestimate the file size.
         }
     }
-    if (bytes > file.capacity() - file.size())
+    if (!prepared && bytes > file.capacity() - file.size())
         file.reserve(std::max(file.size() + bytes, std::min(file.max_size(), 2 * file.capacity())));
 
-    write_stream(file, chunk.cells);
-    write_stream(file, chunk.counts);
+    write_stream(writer, chunk.cells);
+    write_stream(writer, chunk.counts);
     if (has_velocity) {
         for (const Stream &stream : chunk.residuals)
-            write_stream(file, stream);
+            write_stream(writer, stream);
     }
     if (multiset)
-        write_stream(file, chunk.gaps);
-    write_words(file, chunk.totals);
-    write_words(file, chunk.tile_runs);
+        write_stream(writer, chunk.gaps);
+    write_words(writer, chunk.totals);
+    write_words(writer, chunk.tile_runs);
     for (const Exception &exception : chunk.exceptions) {
-        put(file, exception.row);
-        put(file, exception.field);
-        put_float(file, exception.value);
+        put(writer, exception.row);
+        put(writer, exception.field);
+        put_float(writer, exception.value);
     }
 
-    const size_t length = file.size() - start;
+    const size_t length = writer.size() - start;
+    if (prepared) {
+        if (length != expected_header + expected_payload)
+            throw std::logic_error("HPZ output size differs from prepared size");
+        file.resize(start + length);
+    }
+    if (preparation)
+        preparation->complete(length);
     std::vector<uint8_t> entry;
     put(entry, static_cast<uint64_t>(start));
     put(entry, static_cast<uint64_t>(length));

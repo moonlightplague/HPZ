@@ -137,8 +137,9 @@ private:
     std::future<uint32_t> crc_;
 };
 
+class OutputPreparation;
 void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, const Chunk &chunk,
-                  PendingChunkCrc *pending_crc = nullptr);
+                  PendingChunkCrc *pending_crc = nullptr, OutputPreparation *preparation = nullptr);
 Directory read_directory(const uint8_t *buf, size_t len);
 Chunk read_chunk(const uint8_t *buf, const ChunkEntry &entry, bool positions_only);
 

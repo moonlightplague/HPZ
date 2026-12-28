@@ -105,13 +105,13 @@ std::vector<Exception> encode_exceptions(Channels<const float> input, const uint
 
 template<class Key>
 void encode_velocity(Chunk &chunk, const Key *keys, Axes<const float> input, const uint32_t *rows,
-                     Entropy entropy, VelocityPlans plan = {}) {
+                     Entropy entropy, VelocityPlans plan = {}, OutputPreparation *preparation = nullptr) {
     if (chunk.scheme == Scheme::Multiset) {
         const bool token = entropy == Entropy::Token;
         if (chunk.velocity.key_bits <= 32)
-            encode_velocity_slices<Key, uint32_t>(chunk, keys, plan, token);
+            encode_velocity_slices<Key, uint32_t>(chunk, keys, plan, token, preparation);
         else
-            encode_velocity_slices<Key, uint64_t>(chunk, keys, plan, token);
+            encode_velocity_slices<Key, uint64_t>(chunk, keys, plan, token, preparation);
     } else if (chunk.scheme == Scheme::Lorenzo) {
         encode_lorenzo(chunk, input, rows);
     }
@@ -129,7 +129,8 @@ Chunk make_chunk(uint32_t n, PositionParams position, VelocityParams velocity) {
 
 template<class Key>
 Chunk encode_fast_chunk(Channels<const float> input, uint32_t n, Extent grid, PositionParams position,
-                        VelocityParams velocity, uint32_t tile, Entropy entropy) {
+                        VelocityParams velocity, uint32_t tile, Entropy entropy,
+                        OutputPreparation *preparation = nullptr) {
     Chunk chunk = make_chunk(n, position, velocity);
     chunk.tile = tile;
     DeviceBuffer<Key> keys(chunk.scheme == Scheme::Multiset ? n : 0);
@@ -156,7 +157,7 @@ Chunk encode_fast_chunk(Channels<const float> input, uint32_t n, Extent grid, Po
         slots.compact(chunk);
     }
 
-    encode_velocity(chunk, keys.get(), input.group(3), row_ids(), entropy, plan);
+    encode_velocity(chunk, keys.get(), input.group(3), row_ids(), entropy, plan, preparation);
     if (status & needs_exceptions)
         chunk.exceptions = encode_exceptions(input, masks->get(), row_ids(), n);
     return chunk;
@@ -164,7 +165,7 @@ Chunk encode_fast_chunk(Channels<const float> input, uint32_t n, Extent grid, Po
 
 template<class Key>
 Chunk encode_chunk(Channels<const float> input, uint32_t n, Extent grid, PositionParams position,
-                   VelocityParams velocity, Entropy entropy) {
+                   VelocityParams velocity, Entropy entropy, OutputPreparation *preparation = nullptr) {
     Chunk chunk = make_chunk(n, position, velocity);
 
     DeviceBuffer<Key> keys_a(n), keys_b(n);
@@ -218,7 +219,7 @@ Chunk encode_chunk(Channels<const float> input, uint32_t n, Extent grid, Positio
         chunk.counts = encode_stream<uint32_t>(count_values);
     }
 
-    encode_velocity(chunk, keys.Current(), input.group(3), rows.Current(), entropy);
+    encode_velocity(chunk, keys.Current(), input.group(3), rows.Current(), entropy, {}, preparation);
     if (has_exceptions)
         chunk.exceptions = encode_exceptions(input, exception_masks.get(), rows.Current(), n);
     return chunk;
@@ -749,6 +750,7 @@ std::vector<uint8_t> compress_input(const Fields &fields, const Options &options
         auto file = begin_file(options, fields.n, chunks);
         // Join any outstanding checksum before destroying the archive on error.
         PendingChunkCrc pending_crc;
+        OutputPreparation output_preparation(file, chunks, workers == 1);
         auto make_input = [&](size_t index) {
             const uint64_t offset = uint64_t(index) * options.chunk;
             const uint32_t count = std::min<uint64_t>(options.chunk, fields.n - offset);
@@ -777,21 +779,25 @@ std::vector<uint8_t> compress_input(const Fields &fields, const Options &options
                                      prefetch ? pending.get() : make_input(i);
             if (prefetch && i + 1 < chunks)
                 pending = std::async(std::launch::async | std::launch::deferred, upload, i + 1);
+            OutputPreparation *preparation = workers == 1 || i == 0 ? &output_preparation : nullptr;
+            if (preparation)
+                preparation->begin(static_cast<uint32_t>(i));
             if (options.mode == Mode::Fast) {
                 return position.bits + velocity.key_bits <= 32 ?
-                    encode_fast_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.tile, options.entropy) :
-                    encode_fast_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.tile, options.entropy);
+                    encode_fast_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.tile, options.entropy, preparation) :
+                    encode_fast_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.tile, options.entropy, preparation);
             }
             return position.bits + velocity.key_bits <= 32 ?
-                encode_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.entropy) :
-                encode_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.entropy);
+                encode_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.entropy, preparation) :
+                encode_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.entropy, preparation);
         }, [&](size_t i, const Chunk &chunk) {
             // The previous checksum can run during encoding, but must finish
             // before append_chunk can reallocate or modify the archive.
             pending_crc.finish(file);
+            OutputPreparation *preparation = workers == 1 || i == 0 ? &output_preparation : nullptr;
             append_chunk(file, static_cast<uint32_t>(i), chunks, chunk,
                          (prefetch || (host_pipeline && fields.on_device)) && i + 1 < chunks
-                             ? &pending_crc : nullptr);
+                             ? &pending_crc : nullptr, preparation);
             // Finish all input readers before the next iteration can reuse this slot.
             if (prefetch)
                 cuda_check(cudaStreamSynchronize(cuda_stream()));
