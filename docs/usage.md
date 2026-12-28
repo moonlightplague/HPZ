@@ -28,6 +28,9 @@ FAST explicitly. The default tile size is 4096 particles, and `--tile 1024`,
 `--tile 2048` and `--tile 4096` select supported sizes. FAST decoding and
 `-v` verification use the stored tile order.
 
+Use `--pos-only --tile 1024` or set `Options::positions_only = true` and
+`Options::tile = 1024` to enable the specialized XYZ encoder on regular grids.
+
 Use `--high` or `Options::mode = hpz::Mode::High` for chunk-wide sorting.
 Use `--entropy golomb` or `Options::entropy = hpz::Entropy::Golomb` to select
 the Golomb-family coder.

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Specialize 1024-particle FAST XYZ tiles for regular grids and accelerate
+  Golomb code selection with native warp reductions on Ampere and newer GPUs.
+
 - Default compression to FAST and Token. Select HIGH with `--high` and
   Golomb coding with `--entropy golomb`.
 

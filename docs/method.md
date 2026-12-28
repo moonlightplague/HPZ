@@ -24,9 +24,12 @@ velocities within the cell. HPZ run-length encodes the positions as cell
 deltas and run counts.
 
 - **HIGH** radix-sorts all particles in each chunk.
-- **FAST** is the default. It sorts tiles independently within each chunk. The FAST tile kernel
-  fuses quantization, sorting, position encoding, and planning for K-scheme
-  velocity slices before stream compaction.
+- **FAST** is the default. Its tile kernel sorts each tile independently and
+  fuses quantization, position encoding, and planning for K-scheme velocity
+  slices before stream compaction. For 1024-particle XYZ-only tiles whose grid
+  span and reciprocal steps fit in float, a specialized kernel ranks Morton
+  keys by radix digit in shared memory. Values that need repair or validation
+  trigger the general row-tracking path.
 
 The **K scheme** uses Hilbert-key multisets when the complete composite key
 fits in 64 bits. Segments split at position run starts and at the boundaries of
@@ -42,10 +45,12 @@ sort so it can gather the velocities in codec order.
 
 ## Entropy coding
 
-The Golomb-family coder selects Rice, Exp-Golomb, or fixed-width
-coding for groups of up to 32 values. The default Token mode also tries canonical Huffman
-coding on HIGH position streams and K velocity gaps. The encoder keeps the
-smaller representation per stream after counting table bytes and padding.
+The Golomb-family coder selects Rice, Exp-Golomb, or fixed-width coding
+for groups of up to 32 values. On Ampere and newer GPUs, code selection uses
+native warp reductions for 32-bit sums and maximum symbol width. The default
+Token mode also tries canonical Huffman coding on HIGH position streams and
+K velocity gaps. The encoder keeps the smaller representation per stream
+after counting table bytes and padding.
 Gap tables are conditioned on segment length. The decoder uses the file
 metadata to select the representation for each stream.
 
