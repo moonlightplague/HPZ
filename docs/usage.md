@@ -85,7 +85,8 @@ Device input uses its existing buffers directly. A fixed position domain
 with an absolute error bound lets HPZ skip the position range scan.
 
 For larger host inputs, HPZ scans the required fields on the CPU and uploads
-each chunk for encoding. With `--fast --entropy token -m rel --tile 4096 --streams 1`
+each chunk for encoding. Large six-field scans partition rows across workers
+when this allows more parallelism than scanning one field per worker. With `--fast --entropy token -m rel --tile 4096 --streams 1`
 and six fields spanning multiple chunks, HPZ prefetches the next chunk
 during encoding and overlaps CRC32 with the next chunk's encoding. The
 prefetch buffer needs up to 24 bytes per configured chunk particle.

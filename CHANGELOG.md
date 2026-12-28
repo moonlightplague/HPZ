@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Select Token coding before writing HIGH position and velocity-gap streams,
+  avoiding the Golomb writes and metadata transfers when Token wins.
+- Parallelize large six-field host range scans by partitioning the input rows.
+
 - Specialize 1024-particle FAST XYZ tiles for regular grids and accelerate
   Golomb code selection with native warp reductions on Ampere and newer GPUs.
 
