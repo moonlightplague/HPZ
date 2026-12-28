@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Record HACC single-upload timings, copy counts and output equivalence for FAST and HIGH.
 - Upload host fields once for compression. Reuse GPU input across range
   reduction and encoding, or scan on the CPU before streaming large inputs.
   Skip downloads of Golomb metadata replaced by token coding and test both
