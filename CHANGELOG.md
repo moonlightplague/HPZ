@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Enable libdeflate CRC32 on Linux when only its runtime library is installed,
+  and report the selected CRC32 implementation during CMake configuration.
+
 - Select Token coding before writing HIGH position and velocity-gap streams,
   avoiding the Golomb writes and metadata transfers when Token wins.
 - Parallelize large six-field host range scans by partitioning the input rows.

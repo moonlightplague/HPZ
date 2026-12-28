@@ -1,7 +1,13 @@
 #include "internal.hpp"
 
 #ifdef HPZ_LIBDEFLATE_CRC32
+#ifdef HPZ_LIBDEFLATE_RUNTIME
+#include <cstddef>
+#include <cstdint>
+extern "C" uint32_t libdeflate_crc32(uint32_t crc, const void *buffer, size_t len);
+#else
 #include <libdeflate.h>
+#endif
 #else
 #include <zlib.h>
 #endif

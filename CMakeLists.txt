@@ -17,10 +17,27 @@ endif()
 
 # Use accelerated IEEE CRC32 when available. zlib remains the portable fallback.
 find_package(libdeflate CONFIG QUIET)
+set(HPZ_CRC32_IMPLEMENTATION "zlib")
+set(HPZ_LIBDEFLATE_LINK_LIBRARY "")
 if(TARGET libdeflate::libdeflate_shared)
     target_link_libraries(hpz PRIVATE libdeflate::libdeflate_shared)
     target_compile_definitions(hpz PRIVATE HPZ_LIBDEFLATE_CRC32)
+    set(HPZ_CRC32_IMPLEMENTATION "libdeflate")
+    set(HPZ_LIBDEFLATE_LINK_LIBRARY "-ldeflate")
+elseif(NOT CMAKE_DISABLE_FIND_PACKAGE_libdeflate AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Linux distributions often install the runtime library without the
+    # development package that provides libdeflate's CMake configuration.
+    find_library(HPZ_LIBDEFLATE_RUNTIME NAMES libdeflate.so.0)
+    mark_as_advanced(HPZ_LIBDEFLATE_RUNTIME)
+    if(HPZ_LIBDEFLATE_RUNTIME)
+        target_link_libraries(hpz PRIVATE "${HPZ_LIBDEFLATE_RUNTIME}")
+        target_compile_definitions(hpz PRIVATE HPZ_LIBDEFLATE_CRC32 HPZ_LIBDEFLATE_RUNTIME)
+        set(HPZ_CRC32_IMPLEMENTATION "libdeflate")
+        set(HPZ_LIBDEFLATE_LINK_LIBRARY "${HPZ_LIBDEFLATE_RUNTIME}")
+    endif()
 endif()
+message(STATUS "HPZ CRC32 implementation: ${HPZ_CRC32_IMPLEMENTATION}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/hpz-crc-libs.txt" "${HPZ_LIBDEFLATE_LINK_LIBRARY}\n")
 
 add_executable(hpz_cli src/cli.cpp)
 set_target_properties(hpz_cli PROPERTIES OUTPUT_NAME hpz)
