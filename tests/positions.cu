@@ -21,6 +21,9 @@ namespace {
 
 using namespace hpz::detail;
 
+static_assert(hpz::Options{}.mode == hpz::Mode::Fast);
+static_assert(hpz::Options{}.entropy == hpz::Entropy::Token);
+
 void check(bool condition, const char *message) {
     if (!condition)
         throw std::runtime_error(message);
@@ -153,6 +156,8 @@ void token_code_roundtrip() {
 
 hpz::Options position_options() {
     hpz::Options options;
+    options.mode = hpz::Mode::High;
+    options.entropy = hpz::Entropy::Golomb;
     options.positions_only = true;
     return options;
 }
@@ -274,10 +279,10 @@ void six_field_roundtrip(float scale, double position_bound, bool lorenzo, bool 
         encoder_input = {fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], n, true};
     }
     hpz::Options options;
-    if (tile) {
-        options.mode = hpz::Mode::Fast;
+    options.mode = tile ? hpz::Mode::Fast : hpz::Mode::High;
+    options.entropy = hpz::Entropy::Golomb;
+    if (tile)
         options.tile = tile;
-    }
     options.eb_mode = hpz::EbMode::Abs;
     options.eps_pos = position_bound;
     options.eps_vel = 0.25;
@@ -344,6 +349,7 @@ void lossless_exceptions(hpz::Mode mode = hpz::Mode::High) {
 
     hpz::Options options;
     options.mode = mode;
+    options.entropy = hpz::Entropy::Golomb;
     options.eb_mode = hpz::EbMode::RelMin;
     auto file = hpz::compress(input, options);
     constexpr size_t exception_count = 64 + 24 + 120;
@@ -390,6 +396,8 @@ void sliced_chunks_and_empty_gaps() {
     const hpz::Fields data{axis.data(), axis.data(), axis.data(),
                            velocity.data(), velocity.data(), velocity.data(), n};
     hpz::Options options;
+    options.mode = hpz::Mode::High;
+    options.entropy = hpz::Entropy::Golomb;
     options.chunk = min_chunk;
     auto parallel = hpz::compress(data, options);
     options.streams = 1;

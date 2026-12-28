@@ -23,8 +23,8 @@ Morton code alone. Sorting groups particles by cell and orders their
 velocities within the cell. HPZ run-length encodes the positions as cell
 deltas and run counts.
 
-- **HIGH** is the default and radix-sorts all particles in each chunk.
-- **FAST** sorts tiles independently within each chunk. The FAST tile kernel
+- **HIGH** radix-sorts all particles in each chunk.
+- **FAST** is the default. It sorts tiles independently within each chunk. The FAST tile kernel
   fuses quantization, sorting, position encoding, and planning for K-scheme
   velocity slices before stream compaction.
 
@@ -42,8 +42,8 @@ sort so it can gather the velocities in codec order.
 
 ## Entropy coding
 
-The default Golomb-family coder selects Rice, Exp-Golomb, or fixed-width
-coding for groups of up to 32 values. Token mode tries canonical Huffman
+The Golomb-family coder selects Rice, Exp-Golomb, or fixed-width
+coding for groups of up to 32 values. The default Token mode also tries canonical Huffman
 coding on HIGH position streams and K velocity gaps. The encoder keeps the
 smaller representation per stream after counting table bytes and padding.
 Gap tables are conditioned on segment length. The decoder uses the file

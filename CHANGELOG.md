@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Default compression to FAST and Token. Select HIGH with `--high` and
+  Golomb coding with `--entropy golomb`.
+
 - Plot HACC XYZ bitrate, PSNR and compression throughput, and report measured
   transfer volumes and target compliance in a 12-row comparison.
 - Measure HACC XYZ compression for XnYGZip, GPZ and HPZ, including ordered

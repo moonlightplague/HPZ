@@ -21,11 +21,16 @@ build/hpz -x -i path/to/hacc-positions -o positions.hpz --pos-only -m abs -e 0.2
 build/hpz -d -i positions.hpz -o decoded-positions
 ```
 
-## FAST mode
+## Compression modes
 
-Use `--fast` for throughput-oriented compression. The default tile size is 4096
-particles. Use `--tile 1024`, `--tile 2048`, or `--tile 4096` to adjust it.
-FAST decoding and `-v` verification use the stored tile order.
+Compression defaults to FAST with Token entropy. Use `--fast` to select
+FAST explicitly. The default tile size is 4096 particles, and `--tile 1024`,
+`--tile 2048` and `--tile 4096` select supported sizes. FAST decoding and
+`-v` verification use the stored tile order.
+
+Use `--high` or `Options::mode = hpz::Mode::High` for chunk-wide sorting.
+Use `--entropy golomb` or `Options::entropy = hpz::Entropy::Golomb` to select
+the Golomb-family coder.
 
 ```sh
 build/hpz -x -i path/to/hacc-positions -o fast.hpz --pos-only --fast -m abs -e 0.25
