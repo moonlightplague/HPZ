@@ -102,6 +102,21 @@ cmake --build build
 build/hpz_bench data/EXASKY-HACC-data-medium-size 100663296 6 rel 0.001 high token 0 5 host 3
 ```
 
+The runner calls the public `hpz::compress` API by default. After the stream
+count, pass `api` explicitly or `cli` to use the CLI's [CUDA pool policy](../docs/usage.md#cuda-memory-pool-reuse)
+for both warm-up and measurement. Both choices exclude file I/O. The JSON
+records `entry_point` and `pool_target_bytes`. A zero target leaves the
+caller's configuration alone. A positive target requests a minimum release
+threshold for the duration of compression.
+
+For a paired comparison of the two entry points, run
+
+```sh
+for entry in api cli; do
+  build/hpz_bench data/EXASKY-HACC-data-medium-size 280953867 6 rel 0.001 fast token 0 5 device 1 "$entry"
+done
+```
+
 Host mode keeps raw inputs and outputs in memory and uses pageable
 arrays. Each sample includes process CPU time across workers (`*_cpu_ms`) and
 elapsed wall time (`*_wall_ms`). Both exclude dataset loading and warm-up. Device mode records

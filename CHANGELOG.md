@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Benchmark the public compression API by default. Allow explicit CLI pool
+  reuse and record the entry point and requested threshold in each result.
+
 - Overlap FAST XYZ range measurement with the first upload on multi-stream
   inputs larger than one batch. Partition large CPU scans across rows and
   restore GCC vectorization without the OpenMP dependency.
