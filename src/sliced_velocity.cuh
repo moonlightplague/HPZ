@@ -234,7 +234,10 @@ write_velocity_slices(const Key *keys, uint32_t n, VelocityParams params, const 
 }
 
 template<class Key, class Gap>
-void encode_velocity_slices(Chunk &chunk, const Key *keys, VelocityPlans plan = {}) {
+void try_token_gaps(Chunk &chunk, const Key *keys);
+
+template<class Key, class Gap>
+void encode_velocity_slices(Chunk &chunk, const Key *keys, VelocityPlans plan, Entropy entropy) {
     const uint32_t blocks = superblocks(chunk.n);
     DeviceBuffer<SliceLayout> layout(plan.layouts ? 0 : blocks), offsets(blocks + 1);
     DeviceBuffer<uint8_t> plan_codes(plan.layouts ? 0 : size_t(blocks) * velocity_plan_codes);
@@ -262,16 +265,21 @@ void encode_velocity_slices(Chunk &chunk, const Key *keys, VelocityPlans plan = 
                                                             plan.codes, offsets.get(), view);
     cuda_check(cudaGetLastError());
 
+    chunk.segments = total.counts.segments;
+    chunk.sliced_velocities = true;
     for (int j = 0; j < 4; ++j) {
         Stream &stream = *streams[j];
         stream.codes.resize(code_count[j]);
+        if (j == 3 && entropy == Entropy::Token) {
+            try_token_gaps<Key, Gap>(chunk, keys);
+            if (stream.token)
+                continue; // Token selection already supplied the gap metadata.
+        }
         codes[j]->download(stream.codes.data(), code_count[j]);
         stream.sizes.resize(blocks);
         cuda_transfer(stream.sizes.data(), sizes.get() + j * blocks, blocks * sizeof(uint16_t),
                       cudaMemcpyDeviceToHost);
     }
-    chunk.segments = total.counts.segments;
-    chunk.sliced_velocities = true;
 }
 
 __device__ inline uint32_t segment_bits(RunStarts starts, uint32_t block, uint32_t word, uint32_t valid) {

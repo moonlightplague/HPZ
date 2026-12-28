@@ -7,6 +7,7 @@
 #include <thrust/iterator/transform_iterator.h>
 
 #include <algorithm>
+#include <type_traits>
 
 namespace hpz::detail {
 
@@ -14,8 +15,8 @@ struct WordCount {
     __host__ __device__ uint64_t operator()(uint32_t count) const { return count; }
 };
 
-template<class T, class Source>
-Stream encode_stream(Source source) {
+template<class T, class Source, class Select = std::nullptr_t>
+Stream encode_stream(Source source, Select select = nullptr) {
     if (!source.count)
         return {};
     const uint32_t blocks = superblocks(source.count);
@@ -36,6 +37,14 @@ Stream encode_stream(Source source) {
 
     uint64_t words;
     cuda_transfer(&words, offsets.get() + blocks, sizeof(words), cudaMemcpyDeviceToHost);
+    // The plan is sufficient to compare lengths. Only write and download
+    // Golomb data if the alternative did not win.
+    if constexpr (!std::is_same_v<Select, std::nullptr_t>) {
+        stream.word_count = words;
+        select(stream, source);
+        if (stream.token)
+            return stream;
+    }
     uint32_t *payload = stream.allocate_words(words);
     write_stream<T><<<blocks, superblock, 0, cuda_stream()>>>(source, codes.get(), offsets.get(), payload);
     cuda_check(cudaGetLastError());

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Record HACC single-upload timings, copy counts and output equivalence for FAST and HIGH.
+- Upload host fields once for compression. Reuse GPU input across range
+  reduction and encoding, or scan on the CPU before streaming large inputs.
+  Skip downloads of Golomb metadata replaced by token coding and test both
+  input paths, transfer counts and allocation fallback.
 - Default to FAST compression and add `--high` to select HIGH in the CLI.
 - Publish full-snapshot XYZ results and plots for HPZ FAST, XnYGZip and GPZ.
   Correct the bounds of GPZ's 3-D decoder in the benchmark build.
