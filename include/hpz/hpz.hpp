@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -40,6 +41,29 @@ struct Fields {
 // FAST sorts each tile separately and accepts 1024, 2048, or 4096 rows per tile.
 // Select Mode::High to sort each chunk as a whole.
 std::vector<uint8_t> compress(const Fields &fields, const Options &options);
+
+// Borrowed device storage, valid until the compressor is reused or destroyed.
+struct DeviceArchive {
+    const uint8_t *data;
+    size_t size;
+};
+
+// Synchronous device input and complete, download-ready HPZ output.
+// Use one instance per concurrent caller. Storage grows on demand and is
+// reused across calls. FAST XYZ uses device packing for tile-aligned chunks.
+// Other configurations may stage the archive through host memory.
+class DeviceCompressor {
+public:
+    DeviceCompressor();
+    ~DeviceCompressor();
+    DeviceCompressor(const DeviceCompressor &) = delete;
+    DeviceCompressor &operator=(const DeviceCompressor &) = delete;
+    DeviceArchive compress(const Fields &fields, const Options &options);
+
+private:
+    struct Workspace;
+    std::unique_ptr<Workspace> workspace_;
+};
 
 struct FileInfo {
     uint64_t particles;

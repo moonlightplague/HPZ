@@ -79,12 +79,16 @@ def quality():
     save(fig, axes[0, 0], y, "quality")
 
 
-def throughput(gpu):
-    title = "GPU compression throughput" if gpu else "Host-to-host compression throughput"
-    timing = "Active CUDA kernels" if gpu else "CPU work, GPU work and transfers, excluding file I/O"
+def throughput(mode):
+    title, timing, metric, time_key = {
+        "gpu": ("GPU compression throughput", "Active CUDA kernels", "gpu_gb_s", "kernel_ns"),
+        "total": ("Host-to-host compression throughput", "CPU work, GPU work and transfers, excluding file I/O",
+                  "total_gb_s", "wall_ms"),
+        "device": ("Device-to-device compression throughput", "After the XYZ range scan through device packaging",
+                   "device_gb_s", "event_ms"),
+    }[mode]
     fig, axes, y = layout(title, timing + ". Bars show medians and whiskers span five runs. "
                            "Striped bars indicate a coordinate over its bound.")
-    metric = "gpu_gb_s" if gpu else "total_gb_s"
     maximum = 0
     for col, dataset in enumerate(DATASETS):
         ax = axes[0, col]
@@ -99,13 +103,13 @@ def throughput(gpu):
                     bar.set_hatch("///")
                     bar.set_edgecolor("white")
                     bar.set_linewidth(0)
-                times = row["kernel_ns"] if gpu else [t * 1e6 for t in row["wall_ms"]]
+                times = row[time_key] if mode == "gpu" else [t * 1e6 for t in row[time_key]]
                 low, high = (12 * row["points"] / t for t in (max(times), min(times)))
                 maximum = max(maximum, high)
                 ax.vlines(pos, low, high, color=INK, lw=1)
                 ax.hlines([low, high], pos - .044, pos + .044, color=INK, lw=1)
                 value = row[metric]
-                label = f"{value:.0f}" if gpu else f"{value:.1f}"
+                label = f"{value:.0f}" if mode != "total" else f"{value:.1f}"
                 ax.annotate(label, (pos, high), xytext=(0, 5), textcoords="offset points",
                             ha="center", fontsize=8)
         ax.set_xticks(range(4), ["1e−2", "1e−3", "1e−4", "1e−5"])
@@ -114,24 +118,35 @@ def throughput(gpu):
         ax.yaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
         if not col:
             ax.set_ylabel("Compression throughput (GB/s)")
-    step = 100 if gpu else 1
+    step = 100 if mode != "total" else 1
     ax.set_ylim(0, step * math.ceil(maximum * 1.13 / step))
-    save(fig, axes[0, 0], y, "gpu" if gpu else "total")
+    save(fig, axes[0, 0], y, mode)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--throughput-dir", type=Path,
+    dirs = parser.add_mutually_exclusive_group()
+    dirs.add_argument("--device-dir", type=Path,
+                      help="plot the three-dataset device.json in this directory")
+    dirs.add_argument("--throughput-dir", type=Path,
                         help="read throughput.json for all three datasets and save plots beside it")
     args = parser.parse_args()
     source = ROOT / "results/xyz-suite.json"
-    if args.throughput_dir:
+    if args.device_dir:
+        OUTPUT = args.device_dir
+        source = OUTPUT / "device.json"
+    elif args.throughput_dir:
         OUTPUT = args.throughput_dir
         source = OUTPUT / "throughput.json"
     DATA = json.loads(source.read_text())
     if {row["dataset"] for row in DATA} != set(DATASETS):
         parser.error("The comparison plots require HACC, EXAALT and HM1 in a single run.")
     OUTPUT.mkdir(exist_ok=True)
-    quality()
-    throughput(True)
-    throughput(False)
+    if args.device_dir:
+        if any(row.get("range_scan_timed") is not False for row in DATA):
+            parser.error("Expected device results recorded after the range scan. Rerun --device.")
+        throughput("device")
+    else:
+        quality()
+        throughput("gpu")
+        throughput("total")

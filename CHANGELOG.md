@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Refresh the 36 device measurements, plot and report with the XYZ range
+  scan excluded. Preserve a link to the previous timing definition.
+
+- Start XYZ device timing after the global range scan for HPZ, XnYGZip and
+  GPZ. Mark the timing boundary in reports and reject incompatible samples.
+
+- Publish GPU input to GPU archive timings and reconstruction checks for
+  the full HACC, EXAALT and HM1 snapshots with four per-axis tolerances.
+
+- Time complete device-to-device XYZ packages with synchronized CUDA events,
+  a wall-clock cross-check and byte comparisons against host-staged HPZ.
+
+- Add a reusable device-output compressor for FAST XYZ with GPU tile
+  compaction and IEEE CRC32. Verify byte equality with the existing writer.
+
 - Record 36 verified XYZ benchmark measurements on the RTX 5090 and
   support plotting local three-dataset runs without replacing earlier figures.
 
