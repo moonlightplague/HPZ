@@ -113,3 +113,27 @@ for the file's row and chunk counts, or `decompress_chunk` to read one chunk int
 host arrays. Allocate up to the compression chunk size per field for a single
 chunk output. `decompress_verified` verifies against the original fields and
 writes the decoded result to host arrays. The stream-count arguments remain for compatibility.
+
+## HPG1 asynchronous API
+
+Include [hpz/gpu.hpp](../include/hpz/gpu.hpp) and link the same HPZ library.
+For FAST with 4096-particle tiles and a shared relative error tolerance, call
+`hpz::gpu::compress_async` and `hpz::gpu::decompress_async` with device buffers
+and a CUDA stream. Pass separate device result buffers and check status after
+completion. The HPG1 core, archive, and effective byte count stay on the device.
+The caller supplies the device output capacity and uses the same shape for
+decoding. HPG1 accepts trusted archives and has its own format.
+
+Use `hpz::gpu::compress_host` with host fields and the selected device if the
+application needs a host HPG1 archive. It stages the snapshot and scans extrema
+on the GPU when estimated memory fits. On a low budget or allocation failure,
+the calling thread scans the global extrema once. The GPU computes the
+quantization parameters from those extrema and encodes each chunk into a reused
+output buffer. The returned shape contains the actual chunk size for decoding.
+Legacy HPZ callers keep their existing API and archive compatibility.
+
+Build the HPG1 benchmarks with `-DHPZ_BUILD_BENCHMARKS=ON`. `hpz_hpg_bench`
+measures the device API on resident inputs and outputs. `hpz_hpg_host_bench`
+measures the host wrapper including upload and archive download; compile the
+same source without `HPZ_USE_HOST_API` against the device-only library to
+compare explicit host transfers.

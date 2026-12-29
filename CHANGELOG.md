@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add the asynchronous HPG1 FAST core and its device archive API alongside
+  the existing HPZ API. Host HPG1 compression scans extrema on the GPU by
+  default and reuses a single input/output slot after a serial CPU range scan
+  under memory pressure.
+
 - Write v2 directories with 20-byte entries. Read legacy v1 files without
   checking the old trailer. Use external integrity protection when needed.
 - Run encoding and decoding on the calling thread. Prefer GPU extrema and
