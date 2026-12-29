@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Publish GPU input to GPU archive timings and reconstruction checks for
+  the full HACC, EXAALT and HM1 snapshots with four per-axis tolerances.
+
 - Time complete device-to-device XYZ packages with synchronized CUDA events,
   a wall-clock cross-check and byte comparisons against host-staged HPZ.
 

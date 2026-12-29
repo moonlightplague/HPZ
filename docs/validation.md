@@ -35,6 +35,13 @@ Positions-only compression at absolute bound 0.25 reached 204.08× with the
 default chunk size and 205.64× with 268,435,456-particle chunks. The ratios
 include file metadata.
 
+## Device-to-device compression throughput
+
+The [full XYZ benchmark](../benchmarks/xyz-device.md) measures elapsed time
+from the original device columns to the complete device archive. It includes
+intermediate transfers and CPU work. See the
+[device API example](usage.md#device-input-and-device-archive).
+
 ## CUDA kernel throughput
 
 The research prototype used CUDA 12.8 and its bundled CUB 2.7.

@@ -4,7 +4,8 @@
 
 ### Device input to complete device archive
 
-Use the same GPU, source trees and data paths as the XYZ comparison below.
+See the [RTX 5090 results and comparison plot](xyz-device.md).
+Use the source trees and data paths from the XYZ comparison below.
 The device benchmark does not require Nsight Systems.
 
 ```sh
