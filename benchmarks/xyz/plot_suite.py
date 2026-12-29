@@ -1,7 +1,9 @@
-"""Render the cross-dataset XYZ report from the checked-in measurements."""
+"""Render the cross-dataset XYZ report from checked-in or local measurements."""
 
+import argparse
 import json
 import math
+from pathlib import Path
 
 from matplotlib.ticker import MaxNLocator, StrMethodFormatter
 
@@ -9,7 +11,6 @@ from collect import DATASETS, SUITE_CODECS, TARGETS
 from plot import INK, OUTPUT, ROOT, SERIES, SUB, plt
 
 
-DATA = json.loads((ROOT / "results/xyz-suite.json").read_text())
 STYLES = {c: SERIES["HPZ" if c == "HPZ-FAST" else c] for c in SUITE_CODECS}
 LABELS = {"HPZ-FAST": "HPZ FAST", "XnYGZip": "XnYGZip", "GPZ": "GPZ"}
 
@@ -119,6 +120,17 @@ def throughput(gpu):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--throughput-dir", type=Path,
+                        help="read throughput.json for all three datasets and save plots beside it")
+    args = parser.parse_args()
+    source = ROOT / "results/xyz-suite.json"
+    if args.throughput_dir:
+        OUTPUT = args.throughput_dir
+        source = OUTPUT / "throughput.json"
+    DATA = json.loads(source.read_text())
+    if {row["dataset"] for row in DATA} != set(DATASETS):
+        parser.error("The comparison plots require HACC, EXAALT and HM1 in a single run.")
     OUTPUT.mkdir(exist_ok=True)
     quality()
     throughput(True)

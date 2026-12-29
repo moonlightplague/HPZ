@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Record 36 verified XYZ benchmark measurements on the RTX 5090 and
+  support plotting local three-dataset runs without replacing earlier figures.
+
 - Add a single command to build, time and verify HPZ FAST, XnYGZip and GPZ
   on selected full XYZ datasets, with separate kernel and host-to-host rates.
 
