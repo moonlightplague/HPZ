@@ -107,7 +107,7 @@ def main():
     parser.add_argument("dataset", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--device", type=int, default=0)
-    parser.add_argument("--streams", type=int, default=3)
+    parser.add_argument("--streams", type=int, default=1)
     parser.add_argument("--chunk", type=int, default=1 << 25)
     parser.add_argument("--tile", type=int, default=4096)
     parser.add_argument("--repeats", type=int, default=5)
@@ -134,7 +134,7 @@ def main():
             for case in cases for mode in modes for entropy in entropies
         ]
     report = {
-        "dataset": args.dataset.name, "particles": n, "device": args.device, "streams": args.streams,
+        "dataset": args.dataset.name, "particles": n, "device": args.device, "streams": 1, "requested_streams": args.streams,
         "chunk": args.chunk, "tile": args.tile, "repeats": args.repeats, "samples": samples,
         "references": [{"source": path.name, "report": json.loads(path.read_text())} for path in args.reference],
     }

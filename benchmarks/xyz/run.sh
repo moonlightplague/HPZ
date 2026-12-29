@@ -2,7 +2,7 @@
 # Run after build.sh. Set CUDA_VISIBLE_DEVICES to select a single GPU.
 set -euo pipefail
 export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
-export OMP_NUM_THREADS=16
+export OMP_NUM_THREADS=1
 data=${1:-data/EXASKY-HACC-data-medium-size}
 out=build/xyz
 codecs=(XnYGZip GPZ HPZ)

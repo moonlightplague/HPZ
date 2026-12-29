@@ -24,7 +24,7 @@ struct Options {
     std::optional<std::array<double, 6>> domain;
     bool store_order = false;
     int device = 0;
-    int streams = 3;
+    int streams = 1; // Compatibility hint. Positive values select the same serial execution.
     Entropy entropy = Entropy::Token;
 };
 

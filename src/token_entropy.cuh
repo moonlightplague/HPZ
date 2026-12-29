@@ -144,9 +144,7 @@ void try_token_stream(Stream &stream, TokenInput<Values> input, uint64_t budget 
                       const DeviceBuffer<uint32_t> *prepared_histogram = nullptr) {
     constexpr int bins = Tables * token_symbols;
     const uint64_t golomb_bytes = budget == UINT64_MAX ?
-        stream.codes.size() + stream.word_count * sizeof(uint32_t) : budget;
-    if (golomb_bytes <= bins)
-        return;
+        stream.code_count() + stream.word_count * sizeof(uint32_t) : budget;
 
     // A prepared histogram was counted by the producer of the values.
     DeviceBuffer<uint32_t> histogram(prepared_histogram ? 0 : bins);
@@ -156,31 +154,11 @@ void try_token_stream(Stream &stream, TokenInput<Values> input, uint64_t budget 
         cuda_check(cudaGetLastError());
         prepared_histogram = &histogram;
     }
-    std::array<uint32_t, bins> counts{};
-    prepared_histogram->download(counts.data(), bins);
-
-    std::vector<uint8_t> lengths;
-    std::vector<TokenCode> book;
-    lengths.reserve(bins);
-    book.reserve(bins);
-    uint64_t bit_total = 0;
-    for (int table = 0; table < Tables; ++table) {
-        const uint32_t *hist = counts.data() + table * token_symbols;
-        const auto table_lengths = huffman_lengths(hist);
-        for (int symbol = 0; symbol < token_symbols; ++symbol) {
-            const uint32_t raw = symbol >= 4 ? (symbol - 4) / 4 : 0;
-            bit_total += uint64_t(hist[symbol]) * (table_lengths[symbol] + raw);
-        }
-        const auto table_book = canonical_book(table_lengths.data());
-        lengths.insert(lengths.end(), table_lengths.begin(), table_lengths.end());
-        book.insert(book.end(), table_book.begin(), table_book.end());
-    }
-    if ((bit_total + 7) / 8 + bins >= golomb_bytes)
-        return;
-
     const uint32_t blocks = superblocks(input.n);
     DeviceBuffer<TokenCode> device_book(bins);
-    device_book.upload(book.data(), bins);
+    DeviceBuffer<uint8_t> lengths(bins);
+    build_books<<<Tables, 256, 0, cuda_stream()>>>(prepared_histogram->get(), device_book.get(), lengths.get());
+    cuda_check(cudaGetLastError());
     DeviceBuffer<uint16_t> sizes(blocks + 1);
     DeviceBuffer<uint64_t> offsets(blocks + 1);
     plan_token_slices<<<blocks, token_threads, 0, cuda_stream()>>>(input, device_book.get(), sizes.get());
@@ -190,18 +168,20 @@ void try_token_stream(Stream &stream, TokenInput<Values> input, uint64_t budget 
     with_cub_storage([&](void *temp, size_t &bytes) {
         return cub::DeviceScan::ExclusiveSum(temp, bytes, word_counts, offsets.get(), blocks + 1, cuda_stream());
     });
+    select_size<<<1, 1, 0, cuda_stream()>>>(offsets.get() + blocks, bins, golomb_bytes);
+    cuda_check(cudaGetLastError());
     uint64_t words;
     cuda_transfer(&words, offsets.get() + blocks, sizeof(words), cudaMemcpyDeviceToHost);
-    if (words * sizeof(uint32_t) + bins >= golomb_bytes)
+    if (words == UINT64_MAX)
         return;
 
-    uint32_t *payload = stream.allocate_words(words);
+    const auto packed = stream.allocate_packed(bins, blocks, words);
+    cuda_check(cudaMemcpyAsync(packed.codes, lengths.get(), bins, cudaMemcpyDeviceToDevice, cuda_stream()));
+    cuda_check(cudaMemcpyAsync(packed.sizes, sizes.get(), blocks * sizeof(uint16_t),
+                               cudaMemcpyDeviceToDevice, cuda_stream()));
     write_token_slices<<<blocks, token_threads, 0, cuda_stream()>>>(input, device_book.get(),
-                                                                  offsets.get(), payload);
+                                                                  offsets.get(), packed.words);
     cuda_check(cudaGetLastError());
-    stream.codes = std::move(lengths);
-    stream.sizes.resize(blocks);
-    sizes.download(stream.sizes.data(), blocks);
     stream.token = true;
 }
 
@@ -267,23 +247,15 @@ void decode_token_stream(const Stream &stream, uint32_t n, uint32_t tables, cons
                          const uint8_t *contexts, T *output, uint32_t *error) {
     if (stream.codes.size() != size_t(tables) * token_symbols)
         throw std::runtime_error("Invalid HPZ file: token table length");
-    std::vector<uint16_t> lookups(size_t(tables) * token_lut_size);
-    for (uint32_t table = 0; table < tables; ++table) {
-        const auto book = canonical_book(stream.codes.data() + table * token_symbols);
-        for (int token = 0; token < token_symbols; ++token) {
-            const TokenCode code = book[token];
-            if (!code.length)
-                continue;
-            const uint16_t entry = (uint16_t(code.length) << 8) | token;
-            for (uint32_t key = code.bits; key < token_lut_size; key += 1u << code.length)
-                lookups[table * token_lut_size + key] = entry;
-        }
-    }
-
-    DeviceBuffer<uint16_t> device_lut(lookups.size());
+    const size_t entries = size_t(tables) * token_lut_size;
+    DeviceBuffer<uint16_t> device_lut(entries);
+    DeviceBuffer<uint8_t> lengths(stream.codes.size());
+    lengths.upload(stream.codes.data(), stream.codes.size());
+    cuda_zero(device_lut.get(), entries * sizeof(uint16_t));
+    expand_books<<<tables, 1, 0, cuda_stream()>>>(lengths.get(), device_lut.get(), error);
+    cuda_check(cudaGetLastError());
     DeviceBuffer<uint64_t> device_offsets(stream.sizes.size() + 1);
     DeviceBuffer<uint32_t> device_words(stream.word_count);
-    device_lut.upload(lookups.data(), lookups.size());
     const auto word_offsets = offsets(stream.sizes);
     device_offsets.upload(word_offsets.data(), word_offsets.size());
     stream.upload_words(device_words.get());
@@ -291,7 +263,7 @@ void decode_token_stream(const Stream &stream, uint32_t n, uint32_t tables, cons
     int device, limit;
     cuda_check(cudaGetDevice(&device));
     cuda_check(cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
-    const int bytes = lookups.size() * sizeof(uint16_t);
+    const int bytes = entries * sizeof(uint16_t);
     const bool stage = bytes <= limit;
     if (stage && bytes > 48 * 1024)
         cuda_check(cudaFuncSetAttribute(decode_token_slices<T>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));

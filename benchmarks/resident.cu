@@ -18,7 +18,7 @@ using hpz::detail::DeviceBuffer;
 __global__ void benchmark_compress() {}
 __global__ void benchmark_decompress() {}
 
-// Include the CPU time of every worker, including time spent inside CUDA.
+// Include time spent inside the CUDA runtime.
 double process_ms() {
     timespec time{};
     if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &time) != 0)
@@ -96,7 +96,7 @@ int main(int argc, char **argv) {
         hpz::Options options = parse_mode(argv);
         options.device = device;
         options.positions_only = channels == 3;
-        options.streams = argc >= 12 ? std::stoi(argv[11]) : (on_device ? 1 : 3);
+        options.streams = argc >= 12 ? std::stoi(argv[11]) : 1;
         const std::string entry = argc == 13 ? argv[12] : "api";
         if (entry != "api" && entry != "cli")
             throw std::invalid_argument("Compression entry point must be api or cli");
@@ -139,7 +139,7 @@ int main(int argc, char **argv) {
         Event before, after;
         cuda_check(cudaProfilerStart());
         std::cout << "{\"particles\":" << n << ",\"raw_bytes\":" << n * channels * sizeof(float)
-                  << ",\"location\":\"" << location << "\",\"streams\":" << options.streams
+                  << ",\"location\":\"" << location << "\",\"streams\":" << 1
                   << ",\"entry_point\":\"" << entry << "\",\"pool_target_bytes\":"
                   << (entry == "cli" ? hpz::detail::cli_pool_threshold(fields, options) : 0)
                   << ",\"timing\":\"" << (on_device ? "cuda_event_api_span" : "host_end_to_end") << "\",\"samples\":[";

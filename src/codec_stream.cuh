@@ -44,13 +44,12 @@ Stream encode_stream(Source source, Select select = nullptr) {
             return stream;
     }
 
-    stream.codes.resize(code_count);
-    stream.sizes.resize(blocks);
-    uint32_t *payload = stream.allocate_words(words);
-    write_stream<T><<<blocks, superblock, 0, cuda_stream()>>>(source, codes.get(), offsets.get(), payload);
+    const auto packed = stream.allocate_packed(code_count, blocks, words);
+    cuda_check(cudaMemcpyAsync(packed.codes, codes.get(), code_count, cudaMemcpyDeviceToDevice, cuda_stream()));
+    cuda_check(cudaMemcpyAsync(packed.sizes, sizes.get(), blocks * sizeof(uint16_t),
+                               cudaMemcpyDeviceToDevice, cuda_stream()));
+    write_stream<T><<<blocks, superblock, 0, cuda_stream()>>>(source, codes.get(), offsets.get(), packed.words);
     cuda_check(cudaGetLastError());
-    codes.download(stream.codes.data(), stream.codes.size());
-    sizes.download(stream.sizes.data(), blocks);
     return stream;
 }
 

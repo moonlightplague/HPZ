@@ -39,7 +39,6 @@ __global__ void xyz_end() {}
 // exact on HACC. Include this pass in every wall-clock measurement.
 double span(const std::vector<float> &values) {
     float lo = FLT_MAX, hi = -FLT_MAX;
-#pragma omp parallel for reduction(min:lo) reduction(max:hi)
     for (size_t i = 0; i < n; ++i) {
         lo = std::min(lo, values[i]);
         hi = std::max(hi, values[i]);
@@ -57,7 +56,6 @@ double prepare(const Columns &input, Columns &scaled, const Triple &ranges, Trip
         const double x = span(input[0]);
         for (int a : {1, 2}) {
             post[a] = span(input[a]) / x;
-#pragma omp parallel for
             for (size_t i = 0; i < n; ++i)
                 scaled[a][i] = float(input[a][i] / post[a]);
         }
@@ -66,7 +64,6 @@ double prepare(const Columns &input, Columns &scaled, const Triple &ranges, Trip
     // HACC has the exact ratio 1:4:4. Preserve the original fused pass.
     post = {1, 4, 4};
     float lo = FLT_MAX, hi = -FLT_MAX;
-#pragma omp parallel for reduction(min:lo) reduction(max:hi)
     for (size_t i = 0; i < n; ++i) {
         lo = std::min(lo, input[0][i]);
         hi = std::max(hi, input[0][i]);
@@ -111,7 +108,6 @@ Errors gpz_errors(const Columns &input, const Triple &post, const View &p,
 
     std::vector<Errors> partial(blocks);
     const float inv = 1.f / (2 * eps);
-#pragma omp parallel for
     for (int b = 0; b < blocks; ++b) {
         const size_t start = b * 1024;
         const int count = std::min<size_t>(1024, n - start);
@@ -159,7 +155,6 @@ Errors xny_errors(const Columns &input, const Triple &post, const View &p, const
     std::memcpy(words.data(), c.payload.data(), c.payload.size());
     std::vector<Errors> partial(blocks);
     int invalid = 0;
-#pragma omp parallel for reduction(+:invalid)
     for (int b = 0; b < blocks; ++b) {
         const size_t start = b * xnyg::NB;
         float matched[xnyg::NB][3];

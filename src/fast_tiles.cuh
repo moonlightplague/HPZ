@@ -323,14 +323,10 @@ encode_tiles(Channels<const float> input, uint32_t n, Extent grid, PositionParam
     }
 }
 
-struct TileBlock {
-    uint32_t particles;
-    uint16_t runs;
-};
-
 struct PackedTiles {
     PackedStream cells, counts;
-    TileBlock *blocks;
+    uint32_t *totals;
+    uint16_t *runs;
 };
 
 __global__ void compact_tiles(TileSlots input, const TileLayout *offsets, PackedTiles output) {
@@ -341,7 +337,8 @@ __global__ void compact_tiles(TileSlots input, const TileLayout *offsets, Packed
     const uint32_t cell_count = to.cell_words - from.cell_words;
     const uint32_t run_count = to.count_words - from.count_words;
     if (threadIdx.x == 0) {
-        output.blocks[from.blocks] = {to.particles - from.particles, uint16_t(to.runs - from.runs)};
+        output.totals[from.blocks] = to.particles - from.particles;
+        output.runs[from.blocks] = uint16_t(to.runs - from.runs);
         output.cells.sizes[from.blocks] = uint16_t(cell_count);
         output.counts.sizes[from.blocks] = uint16_t(run_count);
     }
@@ -486,22 +483,15 @@ public:
         });
         TileLayout total;
         cuda_transfer(&total, offsets.get() + slots_, sizeof(total), cudaMemcpyDeviceToHost);
-        DeviceBuffer<TileBlock> blocks(total.blocks);
+        chunk.device_totals = std::make_unique<DeviceBuffer<uint32_t>>(total.blocks);
+        chunk.device_runs = std::make_unique<DeviceBuffer<uint16_t>>(total.blocks);
         const PackedTiles output{chunk.cells.allocate_packed(total.codes, total.blocks, total.cell_words),
                                  chunk.counts.allocate_packed(total.codes, total.blocks, total.count_words),
-                                 blocks.get()};
+                                 chunk.device_totals->get(), chunk.device_runs->get()};
         compact_tiles<<<slots_, 128, 0, cuda_stream()>>>(view(), offsets.get(), output);
         cuda_check(cudaGetLastError());
 
         chunk.runs = total.runs;
-        std::vector<TileBlock> metadata(total.blocks);
-        blocks.download(metadata.data(), total.blocks);
-        chunk.tile_runs.reserve(total.blocks);
-        chunk.totals.reserve(total.blocks);
-        for (const TileBlock &block : metadata) {
-            chunk.tile_runs.push_back(block.runs);
-            chunk.totals.push_back(block.particles);
-        }
     }
 
 private:

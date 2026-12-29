@@ -12,7 +12,7 @@ ctest --test-dir build --output-on-failure
 
 ## HACC regression checks
 
-Run the following against the SDRBench HACC medium snapshot to check the v1
+Run the following against the SDRBench HACC medium snapshot to check the original v1-compatible
 chunk and stream hashes for the first 1 million and 4 million particles.
 Position-only and L streams match the prototype, and the sliced K streams have
 their own fixtures.
@@ -76,3 +76,18 @@ At per-field relative bound `1e-3`, token coding raised full-snapshot HACC
 compression from **16.53× to 17.21×** with every value within bounds. The
 [benchmark and science report](../benchmarks/README.md) covers speed, PSNR,
 power spectra, and the full HACC and HyperMillennium matrices.
+
+The Linux transfer test exercises full staging, a constrained memory budget,
+and an injected allocation failure. It compares each archive to the GPU scan
+result and checks that extrema and Huffman tables stay on the device. The
+legacy fixture test changes a v1 directory trailer and checks that decoding
+still matches the original. Truncated records, unknown versions, malformed
+selectors and invalid token lengths must still fail.
+
+Run the cross-version check with the two CLI binaries and the HACC medium
+dataset. It compares all four chunks in each of eight configurations and
+verifies both archives against the original fields using the current reader.
+
+```sh
+python3 tests/archive_compat.py path/to/v1/hpz build/hpz path/to/hacc-snapshot
+```

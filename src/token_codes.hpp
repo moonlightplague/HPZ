@@ -2,11 +2,6 @@
 
 #include "internal.hpp"
 
-#include <algorithm>
-#include <array>
-#include <queue>
-#include <stdexcept>
-
 namespace hpz::detail {
 
 struct TokenCode {
@@ -14,105 +9,113 @@ struct TokenCode {
     uint8_t length{};
 };
 
-using TokenBook = std::array<TokenCode, token_symbols>;
-
-inline TokenBook canonical_book(const uint8_t *lengths) {
-    std::array<unsigned, token_code_bits + 1> counts{}, next{};
-    for (int i = 0; i < token_symbols; ++i) {
-        if (lengths[i] > token_code_bits)
-            throw std::runtime_error("Invalid HPZ file: token code length");
-        ++counts[lengths[i]];
-    }
-    counts[0] = 0;
-    for (int bits = 1; bits <= token_code_bits; ++bits) {
-        next[bits] = (next[bits - 1] + counts[bits - 1]) << 1;
-        if (next[bits] + counts[bits] > (1u << bits))
-            throw std::runtime_error("Invalid HPZ file: oversubscribed token table");
-    }
-
-    TokenBook book;
-    for (int i = 0; i < token_symbols; ++i) {
-        const unsigned length = lengths[i];
-        unsigned bits = length ? next[length]++ : 0;
-        uint16_t reversed = 0;
-        for (unsigned j = 0; j < length; ++j) {
-            reversed = uint16_t((reversed << 1) | (bits & 1));
-            bits >>= 1;
+// A table is small enough for a single CTA. Rank by (frequency, symbol)
+// in parallel, then merge sorted leaves and parents in creation order.
+static __global__ void build_books(const uint32_t *histogram, TokenCode *books, uint8_t *lengths) {
+    __shared__ uint32_t weight[2 * token_symbols];
+    __shared__ int parent[2 * token_symbols], symbols[token_symbols], used;
+    const int i = threadIdx.x;
+    const int base = blockIdx.x * token_symbols;
+    const auto *hist = histogram + base;
+    auto *lens = lengths + base;
+    if (!i)
+        used = 0;
+    __syncthreads();
+    if (i < token_symbols) {
+        lens[i] = 0;
+        const uint32_t f = hist[i];
+        if (f) {
+            int rank = 0;
+            for (int j = 0; j < token_symbols; ++j)
+                rank += hist[j] && (hist[j] < f || (hist[j] == f && j < i));
+            symbols[rank] = i;
+            weight[rank] = f;
+            atomicMax(&used, rank + 1);
         }
-        book[i] = {reversed, static_cast<uint8_t>(length)};
     }
-    return book;
+    __syncthreads();
+    if (i)
+        return;
+
+    // Each table has at most max_chunk samples, so sums fit uint32_t.
+    int leaf = 0, branch = used;
+    for (int p = used; p < 2 * used - 1; ++p) {
+        uint32_t sum = 0;
+        for (int child = 0; child < 2; ++child) {
+            const int node = leaf < used && (branch == p || weight[leaf] <= weight[branch])
+                                 ? leaf++ : branch++;
+            parent[node] = p;
+            sum += weight[node];
+        }
+        weight[p] = sum;
+    }
+    int counts[token_code_bits + 1]{};
+    int units = 0;
+    for (int j = 0; j < used; ++j) {
+        int depth = 0;
+        for (int node = j; node < 2 * used - 2; node = parent[node])
+            ++depth;
+        const int len = max(1, min(depth, token_code_bits));
+        ++counts[len];
+        units += 1 << (token_code_bits - len);
+    }
+    // Repair the Kraft excess introduced by capping long codes.
+    while (units > (1 << token_code_bits)) {
+        int len = token_code_bits - 1;
+        while (!counts[len])
+            --len;
+        --counts[len];
+        counts[len + 1] += 2;
+        --counts[token_code_bits];
+        --units;
+    }
+    int rank = 0;
+    for (int len = token_code_bits; len; --len)
+        for (int j = 0; j < counts[len]; ++j)
+            lens[symbols[rank++]] = len;
+    unsigned next[token_code_bits + 1]{};
+    for (int len = 1; len <= token_code_bits; ++len)
+        next[len] = (next[len - 1] + counts[len - 1]) << 1;
+    for (int j = 0; j < token_symbols; ++j) {
+        const uint8_t len = lens[j];
+        const unsigned bits = len ? __brev(next[len]++) >> (32 - len) : 0;
+        books[base + j] = {uint16_t(bits), len};
+    }
 }
 
-inline std::array<uint8_t, token_symbols> huffman_lengths(const uint32_t *histogram) {
-    struct Node {
-        uint64_t weight;
-        int parent = -1;
-    };
-    std::vector<Node> nodes;
-    nodes.reserve(2 * token_symbols);
-    auto lighter = [&](int left, int right) {
-        return nodes[left].weight == nodes[right].weight ? left > right :
-               nodes[left].weight > nodes[right].weight;
-    };
-    std::priority_queue<int, std::vector<int>, decltype(lighter)> heap(lighter);
-    std::vector<int> symbols;
-    for (int i = 0; i < token_symbols; ++i) {
-        if (histogram[i]) {
-            symbols.push_back(i);
-            nodes.push_back({histogram[i]});
-            heap.push(static_cast<int>(nodes.size()) - 1);
+// The exact padded size subsumes the old unpadded lower-bound test.
+static __global__ void select_size(uint64_t *words, uint32_t bins, uint64_t budget) {
+    if (*words * sizeof(uint32_t) + bins >= budget)
+        *words = UINT64_MAX;
+}
+
+static __global__ void expand_books(const uint8_t *lengths, uint16_t *lut, uint32_t *error) {
+    const auto *lens = lengths + blockIdx.x * token_symbols;
+    lut += blockIdx.x * (1u << token_code_bits);
+    unsigned counts[token_code_bits + 1]{}, next[token_code_bits + 1]{};
+    for (int j = 0; j < token_symbols; ++j) {
+        if (lens[j] > token_code_bits) {
+            atomicExch(error, 1u);
+            return;
+        }
+        if (lens[j])
+            ++counts[lens[j]];
+    }
+    for (int len = 1; len <= token_code_bits; ++len) {
+        next[len] = (next[len - 1] + counts[len - 1]) << 1;
+        if (next[len] + counts[len] > (1u << len)) {
+            atomicExch(error, 1u);
+            return;
         }
     }
-
-    std::array<uint8_t, token_symbols> lengths{};
-    if (symbols.size() <= 1) {
-        if (!symbols.empty())
-            lengths[symbols.front()] = 1;
-        return lengths;
+    for (int j = 0; j < token_symbols; ++j) {
+        const int len = lens[j];
+        if (len) {
+            const unsigned bits = __brev(next[len]++) >> (32 - len);
+            for (unsigned k = bits; k < (1u << token_code_bits); k += 1u << len)
+                lut[k] = (len << 8) | j;
+        }
     }
-    while (heap.size() > 1) {
-        const int left = heap.top();
-        heap.pop();
-        const int right = heap.top();
-        heap.pop();
-        const int parent = static_cast<int>(nodes.size());
-        nodes[left].parent = nodes[right].parent = parent;
-        nodes.push_back({nodes[left].weight + nodes[right].weight});
-        heap.push(parent);
-    }
-
-    std::array<int, token_code_bits + 1> counts{};
-    int used = 0;
-    for (size_t i = 0; i < symbols.size(); ++i) {
-        int depth = 0;
-        for (int node = nodes[i].parent; node >= 0; node = nodes[node].parent)
-            ++depth;
-        const int length = std::min(depth, token_code_bits);
-        ++counts[length];
-        used += 1 << (token_code_bits - length);
-    }
-
-    // Split a shorter branch and discard one longest leaf to repair each
-    // excess Kraft unit introduced by the length cap.
-    while (used > (1 << token_code_bits)) {
-        int bits = token_code_bits - 1;
-        while (!counts[bits])
-            --bits;
-        --counts[bits];
-        counts[bits + 1] += 2;
-        --counts[token_code_bits];
-        --used;
-    }
-    std::sort(symbols.begin(), symbols.end(), [&](int a, int b) {
-        return histogram[a] == histogram[b] ? a < b : histogram[a] < histogram[b];
-    });
-    size_t i = 0;
-    for (int bits = token_code_bits; bits > 0; --bits) {
-        for (int n = 0; n < counts[bits]; ++n)
-            lengths[symbols[i++]] = bits;
-    }
-    return lengths;
 }
 
 } // namespace hpz::detail

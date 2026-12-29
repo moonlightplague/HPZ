@@ -29,6 +29,7 @@ void usage(std::ostream &out) {
     out << "hpz -x -i INPUT -o FILE [-m abs|rel|rel-min] [-e BOUND] [-E VELOCITY_BOUND] [--entropy golomb|token]\n"
            "       [--pos-only] [--fast|--high] [--tile SIZE] [--chunk PARTICLES] [--domain LO,HI,LO,HI,LO,HI] [--device N] [--streams N]\n"
            "hpz -d -i FILE -o DIRECTORY [-v ORIGINAL [--stats FILE]] [--device N] [--streams N]\n"
+           "Positive --streams values select single-thread execution.\n"
            "Compression defaults to FAST with Token entropy. Use --high for chunk-wide sorting.\n"
            "--tile applies to FAST mode. Use --entropy golomb to select Golomb.\n"
            "Input is a directory of float32 fields or an interleaved float32 file.\n"

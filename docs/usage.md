@@ -54,19 +54,17 @@ position range measurement in absolute mode.
 ## Chunking and GPU selection
 
 The default chunk size is 33,554,432 particles. `--chunk` accepts 1,048,576 to
-268,435,456. Chunks share a global quantization grid and run on up to three CUDA
-streams by default. Set `--streams N` to change concurrency and `--device N` to
-select the GPU. HPZ retries with one stream if a parallel CUDA allocation fails.
+268,435,456. Chunks share a global quantization grid. One host thread
+processes chunks in file order on one CUDA stream. The CLI accepts positive
+`--streams N` values for compatibility. Select the GPU with `--device N`.
 
 HPZ transfers fields directly between caller buffers and the GPU.
 Pinned host arrays allow asynchronous transfers.
 
 ### CUDA memory pool reuse
 
-For six-field FAST Token compression with 4096-particle tiles and one
-effective worker, the CLI raises the CUDA memory pool release threshold
+For six-field FAST Token compression with 4096-particle tiles, the CLI raises the CUDA memory pool release threshold
 during compression and restores the previous value on exit from the call.
-This applies with `--streams 1` and when the input fits in a single chunk.
 For a nonempty input, let `n` be the lesser of the input and chunk particle
 counts. The CLI targets the largest of 32 MiB, 16 bytes times `n`, and
 32 bytes times `n` capped at 128 MiB. It rounds up to a multiple of 32 MiB
@@ -84,28 +82,13 @@ those device buffers.
 Device input uses its existing buffers directly. A fixed position domain
 with an absolute error bound lets HPZ skip the position range scan.
 
-FAST XYZ with multiple streams and more chunks than workers prefers to
-stream the input even when the whole snapshot fits. If the active buffers
-and workspace fit, HPZ reduces the first chunk on the GPU while the CPU
-scans the remaining rows. Encoding reuses the first upload and overlaps
-later uploads with encoding. Larger six-field inputs can use the same split
-scan when all six ranges are needed and at least two full chunks are present.
-HPZ merges the extrema before computing a single quantization grid for all chunks.
-
-If the slots do not fit the estimate, or only some ranges are needed,
-HPZ scans the required fields on the CPU before streaming the chunks.
-Large host scans partition rows across up to 16 workers. GCC builds on x86-64
-with glibc can select an AVX2 scan at runtime on supported processors.
-
-With `--fast --entropy token -m rel --tile 4096 --streams 1`
-and a split range scan, HPZ prefetches the next chunk
-during encoding and overlaps CRC32 with the next chunk's encoding. The
-prefetch buffer needs up to 24 bytes per configured chunk particle.
-
-HPZ checks available device memory before staging the full input. If a CUDA
-allocation still fails, it releases the staged buffer before retrying via
-the host scan and chunk uploads. An allocation retry can cause additional
-transfers. The C++ API uses the same policy.
+If the estimated workspace and inputs exceed available device memory, the
+calling thread scans the required fields for extrema and uploads each chunk
+once. A device allocation failure during staging or encoding releases the
+staged input and retries with the same fallback, which can repeat transfers.
+Both paths compute error bounds, steps, offsets and bit widths on the GPU.
+Packing needs device space for one compressed chunk in addition to the encoded
+streams. Allocation failures in the fallback propagate to the caller.
 
 For input already on the selected GPU, set `Fields::on_device = true` to
 reuse the caller's arrays for both passes. The compressed file is returned
@@ -129,5 +112,4 @@ host or device input and can decode into host or device arrays. Call `inspect`
 for the file's row and chunk counts, or `decompress_chunk` to read one chunk into
 host arrays. Allocate up to the compression chunk size per field for a single
 chunk output. `decompress_verified` verifies against the original fields and
-writes the decoded result to host arrays. Set `Options::streams` for compression
-or pass the stream count to the decode overloads.
+writes the decoded result to host arrays. The stream-count arguments remain for compatibility.

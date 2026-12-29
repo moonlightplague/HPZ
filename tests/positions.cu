@@ -6,8 +6,6 @@
 #include "../src/velocity_quantization.cuh"
 #include "hpz/hpz.hpp"
 
-#include <zlib.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -138,10 +136,13 @@ void token_code_roundtrip() {
     try_token_stream<gap_token_contexts>(
         stream, TokenInput<ArraySource<uint64_t>>{input, n, slice_sizes.get(), device_contexts.get()});
     check(stream.token, "Token coder selected for the adversarial round trip");
-    std::vector<uint8_t> file(stream.word_count * sizeof(uint32_t) + 1);
-    stream.encoded->download(file.data() + 1, stream.word_count);
+    std::vector<uint8_t> file(stream_bytes(stream) + 1);
+    stream.encoded->download_bytes(file.data() + 1, stream.padding(), stream_bytes(stream));
+    stream.codes.assign(file.begin() + 1, file.begin() + 1 + stream.device_codes);
+    stream.sizes.resize(stream.device_sizes);
+    std::memcpy(stream.sizes.data(), file.data() + 1 + stream.device_codes, 2 * stream.device_sizes);
+    stream.file_words = file.data() + 1 + stream.prefix_bytes();
     stream.encoded.reset();
-    stream.file_words = file.data() + 1;
     decode_token_stream(stream, n, gap_token_contexts, slice_sizes.get(), device_contexts.get(),
                         destination.get(), error.get());
     check_decode_error(error, "Token decoder rejected a valid stream");
@@ -154,6 +155,7 @@ void token_code_roundtrip() {
     rejects([&] {
         decode_token_stream(stream, n, gap_token_contexts, slice_sizes.get(), device_contexts.get(),
                             destination.get(), error.get());
+        check_decode_error(error, "Invalid token lengths");
     });
 }
 
@@ -166,7 +168,7 @@ void token_preflight_matches_written_golomb() {
         const ArraySource<uint32_t> source{device.get(), n};
         const TokenInput<ArraySource<uint32_t>> input{source, n, nullptr, nullptr};
         auto written = encode_stream<uint32_t>(source);
-        const uint64_t golomb_bytes = written.codes.size() + written.word_count * sizeof(uint32_t);
+        const uint64_t golomb_bytes = written.code_count() + written.word_count * sizeof(uint32_t);
         try_token_stream<1>(written, input);
 
         auto preflight = encode_stream<uint32_t>(source, [&](Stream &stream, uint64_t budget) {
@@ -175,11 +177,11 @@ void token_preflight_matches_written_golomb() {
         });
         check(written.token == (value == 3) && preflight.token == written.token,
               "Token preflight must retain the winning coder");
-        check(preflight.codes == written.codes && preflight.sizes == written.sizes &&
+        check(preflight.code_count() == written.code_count() && preflight.size_count() == written.size_count() &&
               preflight.word_count == written.word_count, "Token preflight metadata differs");
-        std::vector<uint32_t> a(written.word_count), b(preflight.word_count);
-        written.encoded->download(a.data(), a.size());
-        preflight.encoded->download(b.data(), b.size());
+        std::vector<uint8_t> a(stream_bytes(written)), b(stream_bytes(preflight));
+        written.encoded->download_bytes(a.data(), written.padding(), a.size());
+        preflight.encoded->download_bytes(b.data(), preflight.padding(), b.size());
         check(a == b, "Token preflight payload differs");
     }
 }
@@ -248,17 +250,17 @@ void positions_roundtrip(hpz::EbMode mode, double eps, bool on_device) {
     rejects([&] { hpz::decompress_chunk(file.data(), file.size(), 1, out); });
     rejects([&] { hpz::inspect(file.data(), file.size() - 1); });
     auto damaged = file;
-    damaged.back() ^= 1;
+    check(file[4] == 2 && file[5] == 0, "Archive version");
+    damaged[4] = 3;
+    rejects([&] { hpz::inspect(damaged.data(), damaged.size()); });
+    damaged = file;
+    damaged.pop_back();
     rejects([&] { hpz::decompress(damaged.data(), damaged.size(), out, false); });
 
-    // Change a code and recompute the CRC to exercise validation during GPU decode.
-    constexpr size_t chunk_offset = 64 + 24;
+    constexpr size_t chunk_offset = 64 + 20;
     constexpr size_t first_code = chunk_offset + 128 + 2 * 22;
     damaged = file;
     damaged[first_code] = 255;
-    const auto crc = crc32_z(0, damaged.data() + chunk_offset, damaged.size() - chunk_offset);
-    for (int i = 0; i < 4; ++i)
-        damaged[64 + 20 + i] = static_cast<uint8_t>(crc >> (i * 8));
     rejects([&] { hpz::decompress(damaged.data(), damaged.size(), out, false); });
 }
 
@@ -319,7 +321,7 @@ void six_field_roundtrip(float scale, double position_bound, bool lorenzo, bool 
     const auto file = hpz::compress(encoder_input, options);
     const auto info = hpz::inspect(file.data(), file.size());
     check(info.particles == n && !info.positions_only, "Six-field file flags");
-    constexpr size_t scheme = 64 + 24 + 12;
+    constexpr size_t scheme = 64 + 20 + 12;
     check(file[scheme] == (lorenzo ? 2 : 1), "Velocity scheme selection");
     check(hpz::decompress_chunk(file.data(), file.size(), 0, out) == n, "Six-field random access");
     if (on_device) {
@@ -382,7 +384,7 @@ void lossless_exceptions(hpz::Mode mode = hpz::Mode::High) {
     options.entropy = hpz::Entropy::Golomb;
     options.eb_mode = hpz::EbMode::RelMin;
     auto file = hpz::compress(input, options);
-    constexpr size_t exception_count = 64 + 24 + 120;
+    constexpr size_t exception_count = 64 + 20 + 120;
     check(file[exception_count] == 7, "Exception count");
     float output[6][n]{};
     float *out[] = {output[0], output[1], output[2], output[3], output[4], output[5]};
@@ -408,7 +410,7 @@ void lossless_exceptions(hpz::Mode mode = hpz::Mode::High) {
 
 void legacy_multiset(const char *path) {
     std::ifstream fixture(path, std::ios::binary);
-    const std::vector<uint8_t> file{std::istreambuf_iterator<char>(fixture), {}};
+    std::vector<uint8_t> file{std::istreambuf_iterator<char>(fixture), {}};
     check(!file.empty(), "Packed M2 fixture");
     const float x[] = {0, 1, 2, 0.1f}, y[] = {2, 3, 4, 2.1f}, z[] = {4, 5, 6, 4.1f};
     const float vx[] = {-1, 0, 2, 2}, vy[] = {2, 1, 5, 1}, vz[] = {3, 10, 6, 3};
@@ -416,6 +418,9 @@ void legacy_multiset(const char *path) {
 
     float decoded[6][4]{};
     float *out[6] = {decoded[0], decoded[1], decoded[2], decoded[3], decoded[4], decoded[5]};
+    hpz::decompress_verified(file.data(), file.size(), original, out);
+    check(file.size() >= 88 && file[4] == 1, "Legacy directory");
+    file[84] ^= 0x80;
     hpz::decompress_verified(file.data(), file.size(), original, out);
 }
 
@@ -429,6 +434,7 @@ void sliced_chunks_and_empty_gaps() {
     options.mode = hpz::Mode::High;
     options.entropy = hpz::Entropy::Golomb;
     options.chunk = min_chunk;
+    options.streams = 3;
     auto parallel = hpz::compress(data, options);
     options.streams = 1;
     const auto serial = hpz::compress(data, options);
@@ -449,8 +455,7 @@ void sliced_chunks_and_empty_gaps() {
 }
 
 void reused_stream_payloads() {
-    // Reuse a worker while the previous chunk is being assembled, with a
-    // nonempty payload and a partial final chunk.
+    // Exercise serial reuse with a nonempty payload and a partial final chunk.
     std::vector<float> axis(2 * min_chunk + 137);
     for (size_t i = 0; i < axis.size(); ++i)
         axis[i] = float((i * 97) % 1021);

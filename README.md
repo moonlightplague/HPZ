@@ -7,11 +7,12 @@ codec order.
 ## Installation
 
 Use Linux, a CUDA-capable NVIDIA GPU, CUDA 12.8 or newer, a C++17 compiler,
-CMake 3.24 or newer, and zlib. CMake uses the optional libdeflate shared library
-for CRC32 when its CMake package is installed. On Linux, it also detects the
-libdeflate runtime library (`libdeflate.so.0`) when only the runtime package is
-installed. CMake reports the selected CRC32 implementation during configuration.
-Set `-DCMAKE_DISABLE_FIND_PACKAGE_libdeflate=ON` to use zlib for CRC32.
+and CMake 3.24 or newer.
+
+This branch writes HPZ v2 archives. The reader also accepts v1 archives, ignoring
+their legacy directory trailer. Neither path checks payload integrity. Use an
+external integrity check if silent storage or transmission errors are a concern.
+Older v1 readers cannot open v2 archives.
 
 Run these commands from the repository root.
 The example targets an RTX 5090. Set `CMAKE_CUDA_ARCHITECTURES` for your GPU and
@@ -37,5 +38,5 @@ build/hpz -d -i particles.hpz -o decoded-particles -v path/to/hacc-snapshot
 ```
 
 - [CLI and C++ API](docs/usage.md)
-- [Compression method and HPZ v1 format](docs/method.md)
+- [Compression method and HPZ v2 format](docs/method.md)
 - [Validation and benchmarks](docs/validation.md)

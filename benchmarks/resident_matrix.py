@@ -26,7 +26,7 @@ def main():
     cases = list(product(("host", "device"), (3, 6), ("fast", "high"), ("api",)))
     cases.append(("device", 6, "fast", "cli"))
     for location, fields, mode, entry in cases:
-        streams = 3 if location == "host" else 1
+        streams = 1
         command = [str(args.binary.resolve()), str(args.dataset), str(particles), str(fields),
                    "rel", "0.001", mode, "token", str(args.device), str(args.repeats),
                    location, str(streams)]
@@ -35,7 +35,8 @@ def main():
             command.append(entry)
         run = json.loads(subprocess.check_output(command))
         samples = run["samples"]
-        if run["entry_point"] != entry or bool(run["pool_target_bytes"]) != (entry == "cli"):
+        if (run["streams"] != streams or run["entry_point"] != entry or
+                bool(run["pool_target_bytes"]) != (entry == "cli")):
             raise ValueError(f"Unexpected compression policy for {command}")
         size = sizes.setdefault((fields, mode), samples[0]["compressed_bytes"])
         if any(s["compressed_bytes"] != size for s in samples):

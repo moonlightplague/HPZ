@@ -4,7 +4,6 @@
 #include "cuda_util.cuh"
 
 #include <cstdint>
-#include <future>
 #include <memory>
 #include <vector>
 
@@ -78,12 +77,6 @@ struct Stream {
         return {start, reinterpret_cast<uint16_t *>(start + selectors), encoded->get() + prefix_words};
     }
 
-    uint32_t *allocate_words(size_t count) {
-        word_count = count;
-        encoded = std::make_unique<DeviceBuffer<uint32_t>>(count);
-        return encoded->get();
-    }
-
     void upload_words(uint32_t *destination) const {
         cuda_transfer(destination, file_words, word_count * sizeof(uint32_t), cudaMemcpyHostToDevice);
     }
@@ -112,11 +105,17 @@ struct Chunk {
     std::vector<uint32_t> totals;
     std::vector<uint16_t> tile_runs;
     std::vector<Exception> exceptions;
+
+    // Encoding retains all variable-length metadata on the device.
+    std::unique_ptr<DeviceBuffer<uint32_t>> device_totals;
+    std::unique_ptr<DeviceBuffer<uint16_t>> device_runs;
+    std::unique_ptr<DeviceBuffer<Exception>> device_exceptions;
+    uint32_t exception_count{};
 };
 
 struct ChunkEntry {
     size_t offset, bytes;
-    uint32_t n, crc;
+    uint32_t n;
 };
 
 struct Directory {
@@ -125,21 +124,6 @@ struct Directory {
     std::vector<ChunkEntry> chunks;
 };
 
-std::vector<uint8_t> begin_file(const Options &options, uint64_t n, uint32_t chunks);
-class PendingChunkCrc {
-public:
-    // Keep the payload address valid until finish() or destruction.
-    void start(const uint8_t *payload, size_t length, size_t crc_offset);
-    void finish(std::vector<uint8_t> &file);
-
-private:
-    size_t offset_{};
-    std::future<uint32_t> crc_;
-};
-
-class OutputPreparation;
-void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, const Chunk &chunk,
-                  PendingChunkCrc *pending_crc = nullptr, OutputPreparation *preparation = nullptr);
 Directory read_directory(const uint8_t *buf, size_t len);
 Chunk read_chunk(const uint8_t *buf, const ChunkEntry &entry, bool positions_only);
 

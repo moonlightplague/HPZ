@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Write v2 directories with 20-byte entries. Read legacy v1 files without
+  checking the old trailer. Use external integrity protection when needed.
+- Run encoding and decoding on the calling thread. Prefer GPU extrema and
+  fall back to a serial host scan under memory pressure. Compute quantization
+  parameters, build Huffman tables, select coding and assemble records on CUDA.
+
+
 - Record the full HACC resident benchmark matrix and add a runner that checks
   entry points, pool targets and compressed sizes across configurations.
 

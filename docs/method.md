@@ -66,12 +66,26 @@ writes only the Token stream and skips copying Golomb metadata to the host.
 Gap tables are conditioned on segment length. The decoder uses the file
 metadata to select the representation for each stream.
 
-For FAST positions and Golomb-coded K slices, the GPU writes the selectors,
-size table and payload into one allocation per stream in file order. Up to
-three leading bytes align the payload. A single download skips those bytes
-and writes the stream directly into the archive.
+CUDA blocks rank symbols by frequency and symbol ID. Each table merges sorted
+leaves and internal nodes, limits code lengths to 12 bits and assigns canonical
+codes. The GPU compares the exact word-aligned size including selectors with
+the Golomb budget. Ties keep Golomb. Only the chosen word count or a rejection
+sentinel returns to the caller. Decoding expands canonical tables on the GPU.
 
-## HPZ v1 record layouts
+## HPZ v2 record layouts
+
+The first four signature bytes are unchanged. The little-endian version at
+offset 4 is 2. Each directory entry after the 64-byte header contains a u64
+offset, u64 byte count and u32 particle count. The v1 reader path skips the
+four trailing bytes of each old 24-byte entry. Neither version verifies a
+payload checksum. Structural checks and comparison with original fields remain.
+
+For nonempty input CUDA kernels write the file header, directory, chunk headers,
+streams, run totals and exception records. The caller allocates output space and
+downloads each packed chunk directly to its final offset, then downloads the
+directory and file header. An empty archive uses a host-only 64-byte header.
+The host still reads status, quantization parameters and allocation sizes.
+Decoding parses the directory and stream metadata on the host.
 
 ### Sliced K records
 
@@ -94,7 +108,7 @@ Velocity slices use the same layout as HIGH.
 
 ### Token streams
 
-In v1, chunk flag bit 1 at byte offset 19 enables a token stream mask at byte
+In both versions, chunk flag bit 1 at byte offset 19 enables a token stream mask at byte
 offset 125. Bits 0, 1, and 5 select cell deltas, run counts, and velocity gaps.
 A token stream stores 252 one-byte canonical code lengths per table in its
 code region. Position streams use one table. Gap streams use nine tables,

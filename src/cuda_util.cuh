@@ -151,8 +151,6 @@ public:
         cuda_transfer(data_, src, count * sizeof(T), cudaMemcpyHostToDevice);
     }
 
-    // A chunk may be consumed on a different host thread. Keep downloads
-    // ordered with the producing kernels and the stream-ordered free.
     void download(void *dst, size_t count) const {
         cuda_transfer(dst, data_, count * sizeof(T), cudaMemcpyDeviceToHost, stream_);
     }

@@ -2,7 +2,7 @@
 # Run from the HPZ root after build.sh and the HM1 position export.
 set -euo pipefail
 export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
-export OMP_NUM_THREADS=16
+export OMP_NUM_THREADS=1
 out=build/xyz
 measure_dataset() {
     local name=$1 input=$2 dir="$out/suite/$1"

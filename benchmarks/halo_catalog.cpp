@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -17,7 +16,6 @@ namespace fs = std::filesystem;
 using Index = uint32_t;
 using Position = std::array<double, 3>;
 constexpr Index end = std::numeric_limits<Index>::max();
-constexpr auto relaxed = std::memory_order_relaxed;
 
 std::vector<Position> read_positions(const fs::path &directory, double box) {
     const auto bytes = fs::file_size(directory / "xx.f32");
@@ -51,27 +49,20 @@ std::vector<Position> read_positions(const fs::path &directory, double box) {
     return positions;
 }
 
-using Parents = std::vector<std::atomic<Index>>;
+using Parents = std::vector<Index>;
 
 Index root(Index node, const Parents &parents) {
     Index parent;
-    while ((parent = parents[node].load(relaxed)) != node)
+    while ((parent = parents[node]) != node)
         node = parent;
     return node;
 }
 
 void link(Index left, Index right, Parents &parents) {
-    for (;;) {
-        left = root(left, parents);
-        right = root(right, parents);
-        if (left == right)
-            return;
-        const Index higher = std::max(left, right);
-        Index expected = higher;
-        // Move only roots and always point to a lower index, including during concurrent unions.
-        if (parents[higher].compare_exchange_weak(expected, std::min(left, right), relaxed))
-            return;
-    }
+    left = root(left, parents);
+    right = root(right, parents);
+    if (left != right)
+        parents[std::max(left, right)] = std::min(left, right);
 }
 
 bool linked(const Position &left, const Position &right, double box, double radius2) {
@@ -84,7 +75,7 @@ bool linked(const Position &left, const Position &right, double box, double radi
     return distance2 <= radius2;
 }
 
-std::vector<std::atomic<Index>> find_groups(const std::vector<Position> &positions, double box, double radius) {
+std::vector<Index> find_groups(const std::vector<Position> &positions, double box, double radius) {
     // Cells are at least one linking length wide, so only adjacent cells can share an edge.
     const int limit = static_cast<int>(std::ceil(std::cbrt(positions.size())));
     const int candidate = static_cast<int>(std::min(double(limit), std::floor(box / radius)));
@@ -97,24 +88,20 @@ std::vector<std::atomic<Index>> find_groups(const std::vector<Position> &positio
     const auto periodic = [side](int index) { return (index + side) % side; };
 
     Parents parents(positions.size());
-    std::vector<std::atomic<Index>> heads(cells);
+    std::vector<Index> heads(cells, end);
     std::vector<Index> next(positions.size());
-    #pragma omp parallel for schedule(static)
-    for (size_t i = 0; i < cells; ++i)
-        heads[i].store(end, relaxed);
-    #pragma omp parallel for schedule(static)
     for (Index i = 0; i < positions.size(); ++i) {
         const auto &[x, y, z] = positions[i];
         const auto cell = cell_id(coordinate(x), coordinate(y), coordinate(z));
-        parents[i].store(i, relaxed);
-        next[i] = heads[cell].exchange(i, relaxed);
+        parents[i] = i;
+        next[i] = heads[cell];
+        heads[cell] = i;
     }
 
     // A cell containing one distinct position needs only one representative in distance checks.
     std::vector<uint8_t> identical(cells);
-    #pragma omp parallel for schedule(dynamic, 1024)
     for (size_t cell = 0; cell < cells; ++cell) {
-        const Index head = heads[cell].load(relaxed);
+        const Index head = heads[cell];
         if (head == end)
             continue;
         Index i = next[head];
@@ -134,9 +121,8 @@ std::vector<std::atomic<Index>> find_groups(const std::vector<Position> &positio
             if (linked(positions[left], positions[right], box, radius2))
                 link(left, right, parents);
     };
-    #pragma omp parallel for schedule(dynamic, 1024)
     for (size_t cell = 0; cell < cells; ++cell) {
-        const Index head = heads[cell].load(relaxed);
+        const Index head = heads[cell];
         if (head == end)
             continue;
         if (!identical[cell])
@@ -150,19 +136,15 @@ std::vector<std::atomic<Index>> find_groups(const std::vector<Position> &positio
             for (int dy = dx == 0 ? 0 : -1; dy <= 1; ++dy)
                 for (int dz = dx == 0 && dy == 0 ? 1 : -1; dz <= 1; ++dz) {
                     const auto neighbor = cell_id(periodic(x + dx), periodic(y + dy), periodic(z + dz));
-                    const Index first = heads[neighbor].load(relaxed);
+                    const Index first = heads[neighbor];
                     if (first != end)
                         for (Index i = head; i != end; i = identical[cell] ? end : next[i])
                             compare(i, first, identical[neighbor]);
                 }
     }
-    std::vector<std::atomic<Index>> counts(positions.size());
-    #pragma omp parallel for schedule(static)
+    std::vector<Index> counts(positions.size());
     for (Index i = 0; i < positions.size(); ++i)
-        counts[i].store(0, relaxed);
-    #pragma omp parallel for schedule(static)
-    for (Index i = 0; i < positions.size(); ++i)
-        counts[root(i, parents)].fetch_add(1, relaxed);
+        ++counts[root(i, parents)];
     return counts;
 }
 
@@ -179,7 +161,7 @@ int main(int argc, char **argv) try {
     output << std::setprecision(17);
     uint64_t halos = 0, members = 0, particles = 0;
     for (const auto &group : groups) {
-        const Index count = group.load(relaxed);
+        const Index count = group;
         particles += count;
         if (count >= static_cast<uint64_t>(minimum)) {
             output << count * mass << '\n';
