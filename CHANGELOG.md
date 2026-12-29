@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Refresh the 36 device measurements, plot and report with the XYZ range
+  scan excluded. Preserve a link to the previous timing definition.
+
 - Start XYZ device timing after the global range scan for HPZ, XnYGZip and
   GPZ. Mark the timing boundary in reports and reject incompatible samples.
 

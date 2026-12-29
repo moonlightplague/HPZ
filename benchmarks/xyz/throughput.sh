@@ -10,8 +10,9 @@ EXAALT_DIR for alternate checkouts or input directories. Paths are relative
 to the HPZ root. Select one GPU with CUDA_VISIBLE_DEVICES (default 0).
 NVCC defaults to /usr/local/cuda-12.8/bin/nvcc and CUDA_ARCH to 120.
 Outputs go to XYZ_BUILD_DIR (default build/fast-throughput).
-Use --device for original GPU input to a complete GPU package, including
-internal transfers and CPU time (default build/device-throughput, no nsys).
+Use --device to time compression after the XYZ range scan through complete
+GPU packaging, including scaling, CPU time and intermediate transfers.
+The device run defaults to build/device-throughput and needs no nsys.
 HELP
     exit 0
 fi
