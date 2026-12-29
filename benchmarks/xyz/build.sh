@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Run from the HPZ root. The external checkouts are read-only inputs.
 set -euo pipefail
-out=build/xyz
+out=${XYZ_BUILD_DIR:-build/xyz}
+arch=${CUDA_ARCH:-120}
 gpz=${GPZ_DIR:-../GPZ}
 xny=${XNYGZIP_DIR:-../XnYGZip}
 nvcc=${NVCC:-/usr/local/cuda-12.8/bin/nvcc}
 cmake -S . -B "$out" -DCMAKE_CUDA_COMPILER="$nvcc" -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_CUDA_ARCHITECTURES=120
+    -DCMAKE_CUDA_ARCHITECTURES="$arch"
 cmake --build "$out" -j4 --target hpz
 
 # Reuse the upstream chunk verifier with original-order reconstruction, before
@@ -35,10 +36,10 @@ PY
 # Correct the 3-D decoder's prefix-sum bounds in a build-local copy.
 patch --batch --fuzz=0 -o "$out/cudaWarpCompress.cu" "$gpz/src/cudaWarpCompress.cu" \
     < benchmarks/xyz/gpz-decoder.patch
-"$nvcc" -O3 -std=c++17 -arch=sm_120 --maxrregcount=168 -I"$gpz/include" \
+"$nvcc" -O3 -std=c++17 -arch="sm_$arch" --maxrregcount=168 -I"$gpz/include" \
     -c "$out/cudaWarpCompress.cu" -o "$out/cudaWarpCompress.o"
 for unit in utils CudaTimer; do
-    "$nvcc" -O3 -std=c++17 -arch=sm_120 --maxrregcount=168 -I"$gpz/include" \
+    "$nvcc" -O3 -std=c++17 -arch="sm_$arch" --maxrregcount=168 -I"$gpz/include" \
         -c "$gpz/src/$unit.cu" -o "$out/$unit.o"
 done
 libs=(-lz)
@@ -51,6 +52,6 @@ fi
 if [[ -n "$crc_lib" ]]; then
     libs+=("$crc_lib")
 fi
-"$nvcc" -O3 -std=c++20 -arch=sm_120 -Xcompiler -fopenmp --cudart shared \
+"$nvcc" -O3 -std=c++20 -arch="sm_$arch" -Xcompiler -fopenmp --cudart shared \
     -Iinclude -I"$out" -I"$xny/bench" -I"$gpz/include" benchmarks/xyz/measure.cu \
     "$out"/{cudaWarpCompress,utils,CudaTimer}.o "$out/libhpz.a" "${libs[@]}" -o "$out/measure"

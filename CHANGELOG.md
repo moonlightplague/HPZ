@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add a single command to build, time and verify HPZ FAST, XnYGZip and GPZ
+  on selected full XYZ datasets, with separate kernel and host-to-host rates.
+
 - Record the full HACC resident benchmark matrix and add a runner that checks
   entry points, pool targets and compressed sizes across configurations.
 
