@@ -1,6 +1,6 @@
 #include "hpz/hpz.hpp"
 
-#include <cuda_runtime_api.h>
+#include <cuda_runtime.h>
 
 #include <algorithm>
 #include <atomic>
@@ -18,6 +18,8 @@ size_t partial_bytes;
 uintptr_t input_begin, input_end;
 std::atomic<size_t> uploaded{}, copies{};
 std::atomic<bool> fail_next{};
+std::atomic<bool> device_archive{}, large_host_copy{};
+std::atomic<size_t> device_bytes{};
 std::atomic<unsigned> range_reads{}, chunk_allocations{};
 unsigned fail_chunk{};
 constexpr uint32_t chunk = 1u << 20;
@@ -32,6 +34,12 @@ void check(bool ok, const char *message) {
 extern "C" cudaError_t __real_cudaMemcpyAsync(void *, const void *, size_t, cudaMemcpyKind, cudaStream_t);
 extern "C" cudaError_t __wrap_cudaMemcpyAsync(void *dst, const void *src, size_t bytes,
                                               cudaMemcpyKind kind, cudaStream_t stream) {
+    if (device_archive) {
+        if (kind == cudaMemcpyDeviceToDevice)
+            device_bytes += bytes;
+        if ((kind == cudaMemcpyHostToDevice || kind == cudaMemcpyDeviceToHost) && bytes > 16384)
+            large_host_copy = true;
+    }
     const auto address = reinterpret_cast<uintptr_t>(src);
     if (kind == cudaMemcpyHostToDevice && address >= input_begin && address < input_end) {
         uploaded += bytes;
@@ -205,6 +213,56 @@ void prepared_output() {
     check(!hpz::compress(fields, options).empty(), "Compression failed after rejected input");
 }
 
+// Make the second chunk much larger to exercise growth after device packing.
+void joint_device_archive() {
+    constexpr size_t n = 2 * chunk + 37;
+    std::vector<float> data(6 * n);
+    for (size_t a = 0; a < 6; ++a)
+        for (size_t i = chunk; i < n; ++i)
+            data[a * n + i] = float((i * (117 + a * 8)) % (100003 + a * 3));
+    float *p = nullptr;
+    check(cudaMalloc(&p, data.size() * sizeof(float)) == cudaSuccess, "Device test allocation");
+    check(cudaMemcpy(p, data.data(), data.size() * sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess,
+          "Device test upload");
+    hpz::Fields fields{p, p + n, p + 2 * n, p + 3 * n, p + 4 * n, p + 5 * n, n, true};
+    hpz::Options options;
+    options.chunk = chunk;
+    options.streams = 1;
+    hpz::DeviceCompressor compressor;
+    for (auto entropy : {hpz::Entropy::Token, hpz::Entropy::Golomb}) {
+        options.entropy = entropy;
+        const auto expected = hpz::compress(fields, options);
+        device_bytes = 0;
+        large_host_copy = false;
+        device_archive = true;
+        const auto archive = compressor.compress(fields, options);
+        device_archive = false;
+        check(!large_host_copy && device_bytes > expected.size() / 2,
+              "Six-field GPU payload must not travel through the host");
+        std::vector<uint8_t> bytes(archive.size);
+        check(cudaMemcpy(bytes.data(), archive.data, archive.size, cudaMemcpyDeviceToHost) == cudaSuccess &&
+              bytes == expected, "Joint device writer changed archive");
+        // Single-worker decoding can copy XYZ while velocities are still
+        // being decoded. Compare every field, including the 37-row tail.
+        std::vector<float> serial(6 * n), parallel(6 * n);
+        auto decode = [&](std::vector<float> &result, int workers) {
+            float *out[6];
+            for (int axis = 0; axis < 6; ++axis)
+                out[axis] = result.data() + axis * n;
+            hpz::decompress(bytes.data(), bytes.size(), out, false, workers);
+        };
+        decode(parallel, 2);
+        decode(serial, 1);
+        check(serial == parallel, "Overlapped XYZ download changed decoded fields");
+        fail_next = true;
+        const auto retry = compressor.compress(fields, options);
+        check(!fail_next && retry.size == expected.size() &&
+              cudaMemcpy(bytes.data(), retry.data, retry.size, cudaMemcpyDeviceToHost) == cudaSuccess &&
+              bytes == expected, "Failed joint allocation must use the host writer");
+    }
+    cudaFree(p);
+}
+
 int main() {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
@@ -213,6 +271,7 @@ int main() {
         split_ranges();
         split_xyz();
         prepared_output();
+        joint_device_archive();
         hpz::Options options;
         options.chunk = 1u << 20;
         const size_t n = options.chunk + 37;

@@ -99,7 +99,8 @@ with glibc can select an AVX2 scan at runtime on supported processors.
 
 With `--fast --entropy token -m rel --tile 4096 --streams 1`
 and a split range scan, HPZ prefetches the next chunk
-during encoding and overlaps CRC32 with the next chunk's encoding. The
+during encoding. CUDA events order upload completion and input slot reuse
+across streams. Each encoded chunk is downloaded in a single batch. The
 prefetch buffer needs up to 24 bytes per configured chunk particle.
 
 HPZ checks available device memory before staging the full input. If a CUDA
@@ -132,9 +133,15 @@ chunk output. `decompress_verified` verifies against the original fields and
 writes the decoded result to host arrays. Set `Options::streams` for compression
 or pass the stream count to the decode overloads.
 
+Unverified six-field host decoding with one worker overlaps the position-field
+download with velocity reconstruction after the position checks pass. Device
+outputs and verified decoding retain their existing order so validation finishes
+before returning data. The overlap reuses the existing output allocation and
+adds one CUDA stream for the call.
+
 ### Device input and device archive
 
-Use `hpz::DeviceCompressor` to keep the full XYZ input and the final HPZ v1
+Use `hpz::DeviceCompressor` to keep the input and the final HPZ v2
 archive on the selected GPU. Synchronize any producer streams before calling
 the compressor. The call returns when all output bytes are ready for download.
 
@@ -154,15 +161,20 @@ hpz::DeviceArchive archive = compressor.compress(fields, options);
 
 Reuse the compressor to amortize allocations. The compressor owns the
 returned memory. Finish reading it before the next call or destruction.
-Use one instance per concurrent caller. The device path scans the original
-coordinates each time, encodes all tiles together, packs the streams and
-computes CRC32 on the GPU. Only range, layout and header metadata cross
-the host boundary. Allow memory for the input, full-snapshot tile slots,
-scan scratch and the complete archive. The device path uses the default
-stream and preserves the configured chunk boundaries in the file.
+Use one instance per concurrent caller. Neither writer computes checksums.
+See the [v2 directory layout](method.md#hpz-v2-record-layouts).
 
-The optimized path covers FAST XYZ with up to 2,147,483,647 points,
-tile-aligned chunk sizes and no explicit domain. Empty input, other modes,
-six-field input, and retries for exceptional coordinates use the existing
-host archive writer followed by a device upload. These calls have the same
-device output contract and can be slower.
+FAST XYZ with up to 2,147,483,647 points, tile-aligned chunk sizes and no
+explicit domain scans the input, encodes all tiles together and packs the
+streams on the GPU. Allow memory for the input, full-snapshot tile slots,
+scan scratch and the complete archive.
+
+For FAST six-field multiset encoding without an explicit domain, the writer
+uses one encoding stream and copies each packed chunk directly into device
+output. The output can grow if later chunks are larger than expected.
+Range summaries, layout sizes, Token histograms and codebooks, headers
+and directory entries still cross the host boundary. Encoded payloads and
+tile tables stay on the GPU. HIGH, explicit domains, Lorenzo velocities,
+exception retries and unsupported configurations can use host assembly
+and upload. A device allocation failure during six-field packing can
+also trigger a retry through the host writer.

@@ -6,18 +6,6 @@
 #include <unistd.h>
 #endif
 
-#ifdef HPZ_LIBDEFLATE_CRC32
-#ifdef HPZ_LIBDEFLATE_RUNTIME
-#include <cstddef>
-#include <cstdint>
-extern "C" uint32_t libdeflate_crc32(uint32_t crc, const void *buffer, size_t len);
-#else
-#include <libdeflate.h>
-#endif
-#else
-#include <zlib.h>
-#endif
-
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -30,7 +18,8 @@ namespace hpz::detail {
 namespace {
 
 constexpr size_t file_header_size = 64;
-constexpr size_t entry_size = 24;
+constexpr size_t entry_size = 20;
+constexpr uint16_t file_version = 2;
 constexpr size_t chunk_header_size = 128;
 constexpr uint8_t magic[] = {'H', 'P', 'Z', 1};
 constexpr uint16_t positions_flag = 1;
@@ -46,14 +35,6 @@ static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
 
 [[noreturn]] void invalid(const char *reason) {
     throw std::runtime_error(std::string("Invalid HPZ file: ") + reason);
-}
-
-uint32_t checksum(const uint8_t *data, size_t size) {
-#ifdef HPZ_LIBDEFLATE_CRC32
-    return libdeflate_crc32(0, data, size);
-#else
-    return static_cast<uint32_t>(crc32_z(0, data, size));
-#endif
 }
 
 template<class UInt, class Out = std::vector<uint8_t>>
@@ -184,19 +165,25 @@ std::vector<T> read_words(Reader &reader, size_t count) {
 }
 
 template<class Out>
-void write_stream(Out &file, const Stream &stream) {
+void write_stream(Out &file, const Stream &stream, CopyBatch &batch) {
     if (stream.device_sizes) {
         const size_t offset = file.size();
         file.extend_for_download(stream_bytes(stream));
-        stream.encoded->download_bytes(file.data() + offset, stream.padding(), stream_bytes(stream));
+        stream.encoded->enqueue_download(batch, file.data() + offset, stream.padding(), stream_bytes(stream));
         return;
     }
     write_words(file, stream.codes);
-    write_words(file, stream.sizes);
+    if (stream.token_sizes) {
+        const size_t offset = file.size(), bytes = sizeof(uint16_t) * stream.token_blocks;
+        file.extend_for_download(bytes);
+        stream.token_sizes->enqueue_download(batch, file.data() + offset, 0, bytes);
+    } else {
+        write_words(file, stream.sizes);
+    }
     if (stream.word_count) {
         const size_t offset = file.size();
         file.extend_for_download(stream.word_count * sizeof(uint32_t));
-        stream.encoded->download(file.data() + offset, stream.word_count);
+        stream.encoded->enqueue_download(batch, file.data() + offset, 0, stream.word_count * sizeof(uint32_t));
     }
 }
 
@@ -226,7 +213,7 @@ Stream read_stream(Reader &reader, StreamHeader header, uint32_t max_words) {
 
 std::vector<uint8_t> begin_file(const Options &options, uint64_t n, uint32_t chunks) {
     std::vector<uint8_t> file(std::begin(magic), std::end(magic));
-    put<uint16_t>(file, 1);
+    put<uint16_t>(file, file_version);
     put<uint16_t>(file, (options.positions_only ? positions_flag : 0) | (options.domain ? domain_flag : 0));
     put(file, n);
     put(file, chunks);
@@ -239,21 +226,6 @@ std::vector<uint8_t> begin_file(const Options &options, uint64_t n, uint32_t chu
     return file;
 }
 
-void PendingChunkCrc::start(const uint8_t *payload, size_t length, size_t crc_offset) {
-    offset_ = crc_offset;
-    crc_ = std::async(std::launch::async | std::launch::deferred, checksum, payload, length);
-}
-
-void PendingChunkCrc::finish(std::vector<uint8_t> &file) {
-    if (!crc_.valid())
-        return;
-    uint32_t crc = crc_.get();
-    for (size_t byte = 0; byte < sizeof(crc); ++byte) {
-        file[offset_ + byte] = static_cast<uint8_t>(crc);
-        crc >>= 8;
-    }
-}
-
 namespace {
 
 constexpr size_t preparation_threshold = 4u << 20;
@@ -261,6 +233,8 @@ constexpr size_t preparation_threshold = 4u << 20;
 size_t payload_size(const Chunk &chunk) {
     size_t bytes = stream_bytes(chunk.cells) + stream_bytes(chunk.counts) + stream_bytes(chunk.gaps) +
                    chunk.totals.size() * 4 + chunk.tile_runs.size() * 2 + chunk.exceptions.size() * 9;
+    if (chunk.tile_tables)
+        bytes += chunk.cells.size_count() * 6;
     for (const Stream &stream : chunk.residuals)
         bytes += stream_bytes(stream);
     return bytes;
@@ -440,8 +414,6 @@ void OutputPreparation::start(size_t bytes) {
                 return;
             std::vector<uint8_t> *file = &file_;
             const size_t begin = start_;
-            // The pending checksum reads only previously written bytes. This
-            // task initializes disjoint storage and never reallocates the file.
             extended_ = true;
             task_ = std::async(std::launch::async, [file, begin, bytes] {
                 prefault(file->data() + begin, bytes);
@@ -557,32 +529,29 @@ static void write_chunk_header(ArchiveWriter &writer, const Chunk &chunk) {
 }
 
 std::vector<uint8_t> device_chunk_header(const Chunk &chunk, std::vector<uint8_t> &directory,
-                                         uint32_t index, size_t start, size_t &length, size_t &crc_offset) {
+                                         uint32_t index, size_t start, size_t &length) {
     std::vector<uint8_t> header;
     header.reserve(chunk_header_bytes(chunk));
     ArchiveWriter writer(header);
     write_chunk_header(writer, chunk);
-    length = header.size() + stream_bytes(chunk.cells) + stream_bytes(chunk.counts) + 6 * chunk.cells.size_count();
+    length = header.size() + payload_size(chunk);
+    if (!chunk.tile_tables)
+        length += 6 * chunk.cells.size_count(); // XYZ writes both tables in pack_archive.
     const size_t offset = file_header_size + size_t(index) * entry_size;
     ArchiveWriter entry(directory, offset);
     put(entry, static_cast<uint64_t>(start));
     put(entry, static_cast<uint64_t>(length));
     put(entry, chunk.n);
-    crc_offset = entry.size();
     return header;
 }
 
 void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, const Chunk &chunk,
-                  PendingChunkCrc *pending_crc, OutputPreparation *preparation) {
+                  OutputPreparation *preparation) {
     const size_t expected_payload = payload_size(chunk);
     const size_t expected_header = chunk_header_bytes(chunk);
     if (expected_payload > std::numeric_limits<size_t>::max() - expected_header)
         throw std::length_error("HPZ chunk is too large");
     const bool prepared = preparation && preparation->finish(expected_header + expected_payload);
-    // Join the background resize before indexing the vector for the previous
-    // checksum. Finish reading its payload before the writer can reallocate.
-    if (pending_crc)
-        pending_crc->finish(file);
     const size_t start = prepared ? preparation->start_offset() : file.size();
     ArchiveWriter writer = prepared ? ArchiveWriter(file, start) : ArchiveWriter(file);
 
@@ -606,14 +575,22 @@ void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, c
     if (!prepared && bytes > file.capacity() - file.size())
         file.reserve(std::max(file.size() + bytes, std::min(file.max_size(), 2 * file.capacity())));
 
-    write_stream(writer, chunk.cells);
-    write_stream(writer, chunk.counts);
+    // Reserve above before handing out addresses. No reallocation until finish.
+    CopyBatch downloads;
+    write_stream(writer, chunk.cells, downloads);
+    write_stream(writer, chunk.counts, downloads);
     if (has_velocity) {
         for (const Stream &stream : chunk.residuals)
-            write_stream(writer, stream);
+            write_stream(writer, stream, downloads);
     }
     if (multiset)
-        write_stream(writer, chunk.gaps);
+        write_stream(writer, chunk.gaps, downloads);
+    if (chunk.tile_tables) {
+        const size_t offset = writer.size(), table_bytes = 6 * chunk.cells.size_count();
+        writer.extend_for_download(table_bytes);
+        chunk.tile_tables->enqueue_download(downloads, writer.data() + offset, 0, table_bytes);
+    }
+    downloads.finish();
     write_words(writer, chunk.totals);
     write_words(writer, chunk.tile_runs);
     for (const Exception &exception : chunk.exceptions) {
@@ -635,21 +612,19 @@ void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, c
     put(entry, static_cast<uint64_t>(length));
     put(entry, chunk.n);
     const size_t entry_offset = file_header_size + size_t(index) * entry_size;
-    const size_t crc_offset = entry_offset + entry.size();
-    const bool defer_crc = pending_crc && index + 1 < chunks;
-    put(entry, defer_crc ? uint32_t{} : checksum(file.data() + start, length));
     std::copy(entry.begin(), entry.end(), file.begin() + entry_offset);
-    if (defer_crc)
-        pending_crc->start(file.data() + start, length, crc_offset);
 }
 
 Directory read_directory(const uint8_t *buf, size_t len) {
     if (!buf || len < file_header_size)
         invalid("missing file header");
     Reader reader(buf, len);
-    if (std::memcmp(reader.take(sizeof(magic)), magic, sizeof(magic)) != 0 ||
-        reader.get<uint16_t>() != 1)
-        invalid("magic or version");
+    if (std::memcmp(reader.take(sizeof(magic)), magic, sizeof(magic)) != 0)
+        invalid("magic");
+    const auto version = reader.get<uint16_t>();
+    if (version != 1 && version != file_version)
+        invalid("version");
+    const size_t stride = version == 1 ? 24 : entry_size;
     const uint16_t flags = reader.get<uint16_t>();
     if (flags & ~(positions_flag | domain_flag))
         invalid("unsupported flags");
@@ -662,21 +637,22 @@ Directory read_directory(const uint8_t *buf, size_t len) {
         (!result.positions_only && velocity_key != 1))
         invalid("error mode or velocity key");
     reader.take(file_header_size - 22);
-    if (chunks > reader.remaining() / entry_size)
+    if (chunks > reader.remaining() / stride)
         invalid("chunk directory length");
 
-    size_t offset = file_header_size + size_t(chunks) * entry_size;
+    size_t offset = file_header_size + size_t(chunks) * stride;
     uint64_t total = 0;
     result.chunks.reserve(chunks);
     for (uint32_t i = 0; i < chunks; ++i) {
         const uint64_t start = reader.get<uint64_t>();
         const uint64_t bytes = reader.get<uint64_t>();
         const uint32_t n = reader.get<uint32_t>();
-        const uint32_t crc = reader.get<uint32_t>();
+        if (version == 1)
+            reader.take(4); // Skip the legacy checksum without computing it.
         if (start != offset || bytes < chunk_header_size || bytes > len - offset ||
             n == 0 || n > max_chunk || n > result.particles - total)
             invalid("chunk directory entry");
-        result.chunks.push_back({offset, static_cast<size_t>(bytes), n, crc});
+        result.chunks.push_back({offset, static_cast<size_t>(bytes), n});
         offset += bytes;
         total += n;
     }
@@ -687,9 +663,6 @@ Directory read_directory(const uint8_t *buf, size_t len) {
 
 Chunk read_chunk(const uint8_t *buf, const ChunkEntry &entry, bool positions_only) {
     const uint8_t *data = buf + entry.offset;
-    if (checksum(data, entry.bytes) != entry.crc)
-        invalid("chunk CRC32 mismatch");
-
     Reader reader(data, entry.bytes);
     Chunk chunk;
     chunk.n = reader.get<uint32_t>();

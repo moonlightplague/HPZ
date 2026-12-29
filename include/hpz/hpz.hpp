@@ -36,6 +36,8 @@ struct Fields {
     bool on_device = false;
 };
 
+// Writes v2 archives without checksums. The reader also accepts v1 and
+// skips legacy checksums. Use external integrity protection if required.
 // Compression accepts finite positions and, unless positions_only is set,
 // finite velocities. Values that cannot meet the bound are stored losslessly.
 // FAST sorts each tile separately and accepts 1024, 2048, or 4096 rows per tile.
@@ -50,8 +52,9 @@ struct DeviceArchive {
 
 // Synchronous device input and complete, download-ready HPZ output.
 // Use one instance per concurrent caller. Storage grows on demand and is
-// reused across calls. FAST XYZ uses device packing for tile-aligned chunks.
-// Other configurations may stage the archive through host memory.
+// reused across calls. FAST XYZ can pack the full snapshot on device.
+// FAST six-field multiset encoding packs one chunk at a time on device.
+// Other configurations and exceptional inputs may use host staging.
 class DeviceCompressor {
 public:
     DeviceCompressor();

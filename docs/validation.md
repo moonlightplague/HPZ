@@ -21,7 +21,13 @@ their own fixtures.
 python3 tests/hacc_golden.py build/hpz path/to/EXASKY-HACC-data-medium-size --six-fields
 ```
 
-The full 280,953,867-particle snapshot passed strict, order-aware verification
+The regression fixtures compare the chunk contents independently of the
+directory stride. CTest also checks compact v2 entries, legacy v1 reading,
+device archive equivalence and the absence of bulk host transfers during
+normal six-field device packing.
+
+The historical v1 benchmarks below include the old directory and checksum
+costs. The full 280,953,867-particle snapshot passed strict, order-aware verification
 for all six fields with the default chunk size at the following bounds.
 
 | Bound | Compression ratio |

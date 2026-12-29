@@ -106,6 +106,53 @@ inline void cuda_transfer(void *destination, const void *source, size_t bytes, c
     cuda_check(cudaStreamSynchronize(stream));
 }
 
+// One fence for a set of copies on one producer stream. The source and
+// destination owners must outlive this scope, including exception unwinding.
+class CopyBatch {
+public:
+    CopyBatch() = default;
+    CopyBatch(const CopyBatch &) = delete;
+    CopyBatch &operator=(const CopyBatch &) = delete;
+    ~CopyBatch() {
+        if (pending_)
+            cudaStreamSynchronize(stream_);
+    }
+
+    void copy(void *dst, const void *src, size_t bytes, cudaMemcpyKind kind,
+              cudaStream_t stream = cuda_stream()) {
+        if (!bytes)
+            return;
+        if (pending_ && stream != stream_)
+            finish();
+        stream_ = stream;
+        cuda_check(cudaMemcpyAsync(dst, src, bytes, kind, stream_));
+        pending_ = true;
+    }
+
+    void finish() {
+        if (pending_) {
+            cuda_check(cudaStreamSynchronize(stream_));
+            pending_ = false;
+        }
+    }
+
+private:
+    cudaStream_t stream_{};
+    bool pending_{};
+};
+
+class StreamEvent {
+public:
+    StreamEvent() { cuda_check(cudaEventCreateWithFlags(&event_, cudaEventDisableTiming)); }
+    ~StreamEvent() { cudaEventDestroy(event_); }
+    StreamEvent(const StreamEvent &) = delete;
+    StreamEvent &operator=(const StreamEvent &) = delete;
+    void record() const { cuda_check(cudaEventRecord(event_, cuda_stream())); }
+    void wait() const { cuda_check(cudaStreamWaitEvent(cuda_stream(), event_, 0)); }
+private:
+    cudaEvent_t event_{};
+};
+
 class DeviceGuard {
 public:
     explicit DeviceGuard(int device) {
@@ -157,9 +204,9 @@ public:
         cuda_transfer(dst, data_, count * sizeof(T), cudaMemcpyDeviceToHost, stream_);
     }
 
-    void download_bytes(void *dst, size_t offset, size_t bytes) const {
-        cuda_transfer(dst, reinterpret_cast<const uint8_t *>(data_) + offset, bytes,
-                      cudaMemcpyDeviceToHost, stream_);
+    void enqueue_download(CopyBatch &batch, void *dst, size_t offset, size_t bytes) const {
+        batch.copy(dst, reinterpret_cast<const uint8_t *>(data_) + offset, bytes,
+                   cudaMemcpyDeviceToHost, stream_);
     }
 
 private:

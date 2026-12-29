@@ -149,14 +149,13 @@ Chunk encode_fast_chunk(Channels<const float> input, uint32_t n, Extent grid, Po
     {
         const PositionSlots slots(chunk);
         if (chunk.scheme != Scheme::Lorenzo)
-            status = encode_tile_slots<Key, false>(input, chunk, grid, slots.view(), keys.get(), nullptr, nullptr, plan);
+            status = slots.encode<Key, false>(input, chunk, grid, keys.get(), nullptr, nullptr, plan);
         if (chunk.scheme == Scheme::Lorenzo || (status & needs_exceptions)) {
             rows.emplace(n);
             masks.emplace(n);
-            status = encode_tile_slots<Key, true>(input, chunk, grid, slots.view(), keys.get(),
-                                                  row_ids(), masks->get(), plan);
+            status = slots.encode<Key, true>(input, chunk, grid, keys.get(),
+                                             row_ids(), masks->get(), plan);
         }
-        slots.compact(chunk);
     }
 
     encode_velocity(chunk, keys.get(), input.group(3), row_ids(), entropy, plan, preparation);
@@ -472,7 +471,8 @@ void verify_chunk(const Chunk &chunk, Channels<const float> original, Channels<f
 }
 
 void decode_chunk(const Chunk &chunk, Channels<float> output, bool on_device,
-                  const Channels<const float> *original, std::array<FieldErrors, 6> *report = nullptr) {
+                  const Channels<const float> *original, std::array<FieldErrors, 6> *report = nullptr,
+                  ExecutionStream *download = nullptr) {
     const bool multiset = chunk.scheme == Scheme::Multiset;
     const int channels = chunk.scheme == Scheme::Position ? 3 : 6;
     DeviceBuffer<uint32_t> flags(multiset ? (chunk.n + 31) / 32 : 0);
@@ -481,7 +481,6 @@ void decode_chunk(const Chunk &chunk, Channels<float> output, bool on_device,
 
     const auto particle_offsets = offsets(chunk.totals);
     DeviceBuffer<uint64_t> particle_starts(particle_offsets.size());
-    particle_starts.upload(particle_offsets.data(), particle_offsets.size());
     DeviceBuffer<float> device_output(on_device ? 0 : size_t(chunk.n) * channels);
     Channels<float> decoded = output;
     const size_t axis_bytes = size_t(chunk.n) * sizeof(float);
@@ -492,38 +491,58 @@ void decode_chunk(const Chunk &chunk, Channels<float> output, bool on_device,
     DeviceBuffer<uint32_t> error(1);
     cuda_zero(error.get(), sizeof(uint32_t));
     {
+        std::vector<uint32_t> starts;
+        DecodeUploads uploads;
+        uploads.copy(particle_starts.get(), particle_offsets.data(), particle_offsets.size() * sizeof(uint64_t));
         std::optional<UploadedStream> cells, counts;
         DeviceBuffer<uint64_t> token_cells(chunk.cells.token ? chunk.runs : 0);
         DeviceBuffer<uint32_t> token_counts(chunk.counts.token ? chunk.runs : 0);
         if (chunk.cells.token)
-            decode_token_stream(chunk.cells, chunk.runs, 1, nullptr, nullptr, token_cells.get(), error.get());
+            decode_token_stream(chunk.cells, chunk.runs, 1, nullptr, nullptr, token_cells.get(), error.get(), uploads);
         else
-            cells.emplace(chunk.cells);
+            cells.emplace(chunk.cells, &uploads);
         if (chunk.counts.token)
-            decode_token_stream(chunk.counts, chunk.runs, 1, nullptr, nullptr, token_counts.get(), error.get());
+            decode_token_stream(chunk.counts, chunk.runs, 1, nullptr, nullptr, token_counts.get(), error.get(), uploads);
         else
-            counts.emplace(chunk.counts);
+            counts.emplace(chunk.counts, &uploads);
         if (chunk.cells.token || chunk.counts.token)
-            check_decode_error(error, "Invalid HPZ file: malformed token position stream");
+            uploads.check(error.get(), "Invalid HPZ file: malformed token position stream");
         DeviceBuffer<uint16_t> run_counts(chunk.tile_runs.size());
         DeviceBuffer<uint32_t> code_starts(chunk.tile_runs.size());
         if (chunk.tile) {
-            std::vector<uint32_t> starts;
             starts.reserve(chunk.tile_runs.size());
             uint32_t offset = 0;
             for (uint16_t runs : chunk.tile_runs) {
                 starts.push_back(offset);
                 offset += (runs + warp_size - 1) / warp_size;
             }
-            run_counts.upload(chunk.tile_runs.data(), chunk.tile_runs.size());
-            code_starts.upload(starts.data(), starts.size());
+            uploads.copy(run_counts.get(), chunk.tile_runs.data(), chunk.tile_runs.size() * sizeof(uint16_t));
+            uploads.copy(code_starts.get(), starts.data(), starts.size() * sizeof(uint32_t));
         }
         decode_positions<<<chunk.totals.size(), position_decode_threads, 0, cuda_stream()>>>(
             cells ? cells->view() : StreamView{}, counts ? counts->view() : StreamView{},
             particle_starts.get(), chunk.runs, run_counts.get(), code_starts.get(), chunk.position,
             decoded.group(0), flags.get(), error.get(), token_cells.get(), token_counts.get());
         cuda_check(cudaGetLastError());
-        check_decode_error(error, "Invalid HPZ file: malformed position stream");
+        uploads.check(error.get(), "Invalid HPZ file: malformed position stream");
+    }
+    // The position status read above completes XYZ. Overlap their pageable
+    // copies with velocity decoding, without allocating another output slot.
+    // Join before freeing device_output even if velocity decoding throws.
+    auto copy_axes = [&](int first, int end, cudaStream_t stream) {
+        CopyBatch copies;
+        for (int axis = first; axis < end; ++axis)
+            copies.copy(output.data[axis], decoded.data[axis], axis_bytes, cudaMemcpyDeviceToHost, stream);
+        copies.finish();
+    };
+    std::future<void> positions;
+    if (download && chunk.sliced_velocities && chunk.exceptions.empty() && chunk.n >= min_chunk) {
+        int device;
+        cuda_check(cudaGetDevice(&device));
+        positions = std::async(std::launch::async | std::launch::deferred, [&, device] {
+            const DeviceGuard guard(device);
+            copy_axes(0, 3, download->get());
+        });
     }
     if (chunk.sliced_velocities) {
         if (chunk.velocity.key_bits <= 32)
@@ -538,7 +557,7 @@ void decode_chunk(const Chunk &chunk, Channels<float> output, bool on_device,
     } else if (chunk.scheme == Scheme::Lorenzo) {
         decode_lorenzo(chunk, decoded.group(3), error.get());
     }
-    if (channels == 6)
+    if (channels == 6 && !chunk.sliced_velocities)
         check_decode_error(error, "Invalid HPZ file: malformed velocity stream");
 
     if (!chunk.exceptions.empty()) {
@@ -558,10 +577,10 @@ void decode_chunk(const Chunk &chunk, Channels<float> output, bool on_device,
     }
 
     if (!on_device) {
-        for (int axis = 0; axis < channels; ++axis)
-            cuda_check(cudaMemcpyAsync(output.data[axis], decoded.data[axis], axis_bytes,
-                                       cudaMemcpyDeviceToHost, cuda_stream()));
-        cuda_check(cudaStreamSynchronize(cuda_stream()));
+        const bool split = positions.valid();
+        if (split)
+            positions.get();
+        copy_axes(split ? 3 : 0, channels, cuda_stream());
     }
 }
 
@@ -637,6 +656,11 @@ void decompress_all(const uint8_t *buf, size_t len, float *out[6], bool on_devic
         VerificationStats total;
         total.particles = directory.particles;
         total.metadata_bytes = len;
+        // Other workers already overlap chunks. Verified and device outputs
+        // must stay on their existing paths until all checks have completed.
+        std::optional<ExecutionStream> download;
+        if (workers == 1 && !original && !on_device && channels == 6 && directory.particles >= min_chunk)
+            download.emplace();
         process_chunks(directory.chunks.size(), workers, device, [&](size_t index) {
             const auto chunk = read_chunk(buf, directory.chunks[index], directory.positions_only);
             const Channels<float> output = output_channels(out, channels, starts[index]);
@@ -646,7 +670,7 @@ void decompress_all(const uint8_t *buf, size_t len, float *out[6], bool on_devic
                 const auto view = input.view();
                 decode_chunk(chunk, output, on_device, &view, report ? &partial.fields : nullptr);
             } else {
-                decode_chunk(chunk, output, on_device, nullptr);
+                decode_chunk(chunk, output, on_device, nullptr, nullptr, download ? &*download : nullptr);
             }
             if (report)
                 measure_storage(chunk, partial);
@@ -752,8 +776,6 @@ std::vector<uint8_t> compress_input(const Fields &fields, const Options &options
         // retry cannot read the previous attempt's device pointers.
         const bool prepared = bool(first.stream);
         auto file = begin_file(options, fields.n, chunks);
-        // Join any outstanding checksum before destroying the archive on error.
-        PendingChunkCrc pending_crc;
         OutputPreparation output_preparation(file, chunks, workers == 1);
         auto make_input = [&](size_t index) {
             const uint64_t offset = uint64_t(index) * options.chunk;
@@ -761,16 +783,23 @@ std::vector<uint8_t> compress_input(const Fields &fields, const Options &options
             return InputChunk(fields, offset, count, channels);
         };
         std::unique_ptr<ExecutionStream> uploads[2];
+        struct Handoff { StreamEvent ready, consumed; };
+        std::optional<Handoff> handoff[2];
         auto upload = [&](size_t index) {
             DeviceGuard guard(options.device);
             const StreamBinding binding(*uploads[index % 2]);
+            auto &slot = *handoff[index % 2];
+            if (index >= 2)
+                slot.consumed.wait();
             auto input = make_input(index);
-            cuda_check(cudaStreamSynchronize(cuda_stream()));
+            slot.ready.record();
             return input;
         };
         // A pending task is joined before its streams and captures are destroyed.
         std::future<InputChunk> pending;
         if (prefetch) {
+            for (auto &slot : handoff)
+                slot.emplace();
             uploads[0] = prepared ? std::move(first.stream) : std::make_unique<ExecutionStream>();
             uploads[1] = std::make_unique<ExecutionStream>();
             if (!prepared)
@@ -781,6 +810,8 @@ std::vector<uint8_t> compress_input(const Fields &fields, const Options &options
             const uint32_t n = std::min<uint64_t>(options.chunk, fields.n - offset);
             const InputChunk input = prepared && i == 0 ? InputChunk(first.device, 0, n, channels) :
                                      prefetch ? pending.get() : make_input(i);
+            if (prefetch && !(prepared && i == 0))
+                handoff[i % 2]->ready.wait();
             if (prefetch && i + 1 < chunks)
                 pending = std::async(std::launch::async | std::launch::deferred, upload, i + 1);
             OutputPreparation *preparation = workers == 1 || i == 0 ? &output_preparation : nullptr;
@@ -796,11 +827,9 @@ std::vector<uint8_t> compress_input(const Fields &fields, const Options &options
                 encode_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.entropy, preparation);
         }, [&](size_t i, const Chunk &chunk) {
             OutputPreparation *preparation = workers == 1 || i == 0 ? &output_preparation : nullptr;
-            append_chunk(file, static_cast<uint32_t>(i), chunks, chunk,
-                         prefetch || (host_pipeline && fields.on_device) ? &pending_crc : nullptr, preparation);
-            // Finish all input readers before the next iteration can reuse this slot.
-            if (prefetch)
-                cuda_check(cudaStreamSynchronize(cuda_stream()));
+            if (prefetch && i + 2 < chunks)
+                handoff[i % 2]->consumed.record();
+            append_chunk(file, static_cast<uint32_t>(i), chunks, chunk, preparation);
         }, std::move(first.stream));
         return file;
     };
@@ -934,8 +963,12 @@ size_t decompress_chunk(const uint8_t *buf, size_t len, uint32_t index, float *o
     const auto chunk = read_chunk(buf, directory.chunks[index], directory.positions_only);
     const int channels = directory.positions_only ? 3 : 6;
     ExecutionStream stream;
+    std::optional<ExecutionStream> download;
+    if (channels == 6 && chunk.sliced_velocities && chunk.exceptions.empty())
+        download.emplace();
     const StreamBinding binding(stream);
-    decode_chunk(chunk, output_channels(out, channels, 0), false, nullptr);
+    decode_chunk(chunk, output_channels(out, channels, 0), false, nullptr, nullptr,
+                 download ? &*download : nullptr);
     return chunk.n;
 }
 

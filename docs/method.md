@@ -71,7 +71,20 @@ size table and payload into one allocation per stream in file order. Up to
 three leading bytes align the payload. A single download skips those bytes
 and writes the stream directly into the archive.
 
-## HPZ v1 record layouts
+## HPZ v2 record layouts
+
+The four magic bytes remain `HPZ\x01`. The little-endian version field at
+offset 4 is now 2. After the 64-byte file header, each directory entry
+contains a 64-bit absolute chunk offset, a 64-bit byte length and a 32-bit
+particle count (20 bytes total). Chunk headers and encoded records are
+unchanged. The first chunk starts at `64 + 20 * chunks`.
+
+Readers also accept v1 directories with 24-byte entries, skipping the last
+four bytes of each entry. Neither path computes CRC32. Length, layout,
+range and entropy checks still run, but a bit flip that produces another
+valid code can go undetected. Verification against original values checks
+the error bound, not byte integrity. Use a separate integrity mechanism
+when needed. V1 readers cannot read v2 archives.
 
 ### Sliced K records
 
@@ -94,7 +107,7 @@ Velocity slices use the same layout as HIGH.
 
 ### Token streams
 
-In v1, chunk flag bit 1 at byte offset 19 enables a token stream mask at byte
+In both versions, chunk flag bit 1 at byte offset 19 enables a token stream mask at byte
 offset 125. Bits 0, 1, and 5 select cell deltas, run counts, and velocity gaps.
 A token stream stores 252 one-byte canonical code lengths per table in its
 code region. Position streams use one table. Gap streams use nine tables,

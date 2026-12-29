@@ -1,4 +1,4 @@
-"""Check HPZ v1 chunk and stream hashes on the HACC prefixes."""
+"""Check v2 HACC prefixes against the original v1 chunk and stream hashes."""
 
 import argparse
 import hashlib
@@ -100,6 +100,8 @@ def check_golden(binary, source, device, six_fields):
                 encoded = output.read_bytes()
                 total, chunks = struct.unpack_from("<QI", encoded, 8)
                 offset, size, rows = struct.unpack_from("<QQI", encoded, 64)
+                if struct.unpack_from("<H", encoded, 4)[0] != 2 or offset != 84:
+                    raise ValueError("Expected a one-chunk HPZ v2 directory")
                 if (total, chunks, rows, offset + size) != (count, 1, count, len(encoded)):
                     raise ValueError("Unexpected HACC prefix directory")
                 chunk = encoded[offset:]

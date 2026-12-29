@@ -32,16 +32,26 @@ struct TileSlots {
 
 template<class Key, int Tile, int Threads>
 struct PositionTileScratch {
-    using Scan = cub::BlockScan<uint32_t, Threads>;
+    // Only the joint 64-bit sort crosses the two-block shared memory limit.
+    static constexpr bool compact = Threads == 512 && sizeof(Key) == 8;
+    using Scan = cub::BlockScan<uint32_t, Threads,
+                                compact ? cub::BLOCK_SCAN_WARP_SCANS : cub::BLOCK_SCAN_RAKING>;
     uint16_t starts[Tile + 1];
-    uint32_t masks[Tile / warp_size], ranks[Tile / warp_size];
+    // tile_run_starts finishes with a block barrier. Only starts survives
+    // into encode_tile_block, so bit packing can reuse the rank workspace.
+    struct Runs {
+        uint32_t masks[Tile / warp_size], ranks[Tile / warp_size];
+    };
+    union {
+        Runs runs;
+        uint32_t words[superblock * sizeof(Key) / sizeof(uint32_t)];
+    };
     union {
         typename Scan::TempStorage run_scan;
-        typename WriteScan<superblock / Threads>::TempStorage word_scan;
+        typename WriteScan<superblock / Threads, compact>::TempStorage word_scan;
     };
     uint32_t bits[2][codes_per_superblock];
     uint8_t selectors[2][codes_per_superblock];
-    uint32_t words[superblock * sizeof(Key) / sizeof(uint32_t)];
 };
 
 constexpr int tile_radix = 6;
@@ -101,24 +111,24 @@ __device__ uint32_t tile_run_starts(TileRuns<Key, Tile, HasVelocity, Threads> &t
         const bool start = i < n && (i == 0 || (tile.cells[i] >> shift) != (tile.cells[i - 1] >> shift));
         const uint32_t flags = __ballot_sync(full_warp, start);
         if (lane == 0)
-            tile.position.masks[i / warp_size] = flags;
+            tile.position.runs.masks[i / warp_size] = flags;
     }
     __syncthreads();
-    const uint32_t flagged = threadIdx.x < Tile / warp_size ? __popc(tile.position.masks[threadIdx.x]) : 0;
+    const uint32_t flagged = threadIdx.x < Tile / warp_size ? __popc(tile.position.runs.masks[threadIdx.x]) : 0;
     uint32_t rank, runs;
     typename PositionTileScratch<Key, Tile, Threads>::Scan(tile.position.run_scan).ExclusiveSum(flagged, rank, runs);
     if (threadIdx.x < Tile / warp_size)
-        tile.position.ranks[threadIdx.x] = rank;
+        tile.position.runs.ranks[threadIdx.x] = rank;
     if (threadIdx.x == 0)
         tile.position.starts[runs] = n;
     __syncthreads();
 
     for (int stripe = 0; stripe < Tile; stripe += Threads) {
         const uint32_t i = stripe + threadIdx.x;
-        const uint32_t flags = tile.position.masks[i / warp_size];
+        const uint32_t flags = tile.position.runs.masks[i / warp_size];
         const uint32_t bit = 1u << lane;
         if (flags & bit)
-            tile.position.starts[tile.position.ranks[i / warp_size] + __popc(flags & (bit - 1))] = i;
+            tile.position.starts[tile.position.runs.ranks[i / warp_size] + __popc(flags & (bit - 1))] = i;
     }
     __syncthreads();
     return runs;
@@ -179,6 +189,7 @@ __device__ void encode_tile_block(TileRuns<Key, Tile, HasVelocity, Threads> &til
                                 codes, cells, counts};
 
     constexpr int tile_run_items = superblock / Threads;
+    constexpr bool compact = PositionTileScratch<Key, Tile, Threads>::compact;
     const uint32_t offset = threadIdx.x * tile_run_items;
     const uint32_t code_index = offset / warp_size;
     if (cells) {
@@ -191,7 +202,7 @@ __device__ void encode_tile_block(TileRuns<Key, Tile, HasVelocity, Threads> &til
             symbols[j] = active ? cell_residual(tile, begin + offset + j, begin, shift) : 0;
             selectors[j] = active ? code : raw_code;
         }
-        write_items(symbols, selectors, cells, output.cells + uint64_t(slot) * output.cell_stride,
+        write_items<compact>(symbols, selectors, cells, output.cells + uint64_t(slot) * output.cell_stride,
                     tile.position.words, tile.position.word_scan);
     }
     if (counts) {
@@ -204,7 +215,7 @@ __device__ void encode_tile_block(TileRuns<Key, Tile, HasVelocity, Threads> &til
             symbols[j] = active ? run_residual(tile, begin + offset + j) : 0;
             selectors[j] = active ? code : raw_code;
         }
-        write_items(symbols, selectors, counts, output.counts + uint64_t(slot) * output.count_stride,
+        write_items<compact>(symbols, selectors, counts, output.counts + uint64_t(slot) * output.count_stride,
                     tile.position.words, tile.position.word_scan);
     }
     __syncthreads();
@@ -323,14 +334,10 @@ encode_tiles(Channels<const float> input, uint32_t n, Extent grid, PositionParam
     }
 }
 
-struct TileBlock {
-    uint32_t particles;
-    uint16_t runs;
-};
-
 struct PackedTiles {
     PackedStream cells, counts;
-    TileBlock *blocks;
+    uint32_t *totals;
+    uint16_t *runs;
 };
 
 __global__ void compact_tiles(TileSlots input, const TileLayout *offsets, PackedTiles output) {
@@ -341,7 +348,8 @@ __global__ void compact_tiles(TileSlots input, const TileLayout *offsets, Packed
     const uint32_t cell_count = to.cell_words - from.cell_words;
     const uint32_t run_count = to.count_words - from.count_words;
     if (threadIdx.x == 0) {
-        output.blocks[from.blocks] = {to.particles - from.particles, uint16_t(to.runs - from.runs)};
+        output.totals[from.blocks] = to.particles - from.particles;
+        output.runs[from.blocks] = uint16_t(to.runs - from.runs);
         output.cells.sizes[from.blocks] = uint16_t(cell_count);
         output.counts.sizes[from.blocks] = uint16_t(run_count);
     }
@@ -451,22 +459,6 @@ void launch_tiles(Channels<const float> input, const Chunk &chunk, Extent grid, 
     }
 }
 
-template<class Key, bool TrackRows>
-uint32_t encode_tile_slots(Channels<const float> input, const Chunk &chunk, Extent grid, TileSlots output,
-                           Key *keys, uint32_t *rows, uint8_t *masks, VelocityPlans plan) {
-    DeviceBuffer<uint32_t> status(1);
-    cuda_zero(status.get(), sizeof(uint32_t));
-    if (chunk.velocity.bits)
-        launch_tiles<Key, TrackRows, true>(input, chunk, grid, output, keys, rows, masks, status.get(), plan);
-    else
-        launch_tiles<Key, TrackRows, false>(input, chunk, grid, output, keys, rows, masks, status.get(), plan);
-    uint32_t result;
-    status.download(&result, 1);
-    if (result & invalid_input)
-        throw std::invalid_argument("A particle value is nonfinite or a position is outside the domain");
-    return result;
-}
-
 class PositionSlots {
 public:
     explicit PositionSlots(const Chunk &chunk)
@@ -480,31 +472,42 @@ public:
                 cell_stride_, count_stride_, layouts_.get()};
     }
 
-    void compact(Chunk &chunk) const {
-        DeviceBuffer<TileLayout> offsets(slots_ + 1);
+    template<class Key, bool TrackRows>
+    uint32_t encode(Channels<const float> input, Chunk &chunk, Extent grid, Key *keys,
+                    uint32_t *rows, uint8_t *masks, VelocityPlans plan) const {
+        // The first word after the scan is the status flag. Both the fast
+        // reject path and every successful tile initialize all scanned slots.
+        DeviceBuffer<TileLayout> offsets(slots_ + 2);
+        uint32_t *status = &offsets.get()[slots_ + 1].blocks;
+        cuda_zero(status, sizeof(uint32_t));
+        if (chunk.velocity.bits)
+            launch_tiles<Key, TrackRows, true>(input, chunk, grid, view(), keys, rows, masks, status, plan);
+        else
+            launch_tiles<Key, TrackRows, false>(input, chunk, grid, view(), keys, rows, masks, status, plan);
         cuda_zero(offsets.get(), sizeof(TileLayout));
         with_cub_storage([&](void *temp, size_t &bytes) {
             return cub::DeviceScan::InclusiveScan(temp, bytes, layouts_.get(), offsets.get() + 1,
                                                   AddTileLayout{}, slots_, cuda_stream());
         });
-        TileLayout total;
-        cuda_transfer(&total, offsets.get() + slots_, sizeof(total), cudaMemcpyDeviceToHost);
-        DeviceBuffer<TileBlock> blocks(total.blocks);
+        struct Summary { TileLayout total; uint32_t status; } result;
+        static_assert(sizeof(Summary) == sizeof(TileLayout) + sizeof(uint32_t));
+        cuda_transfer(&result, offsets.get() + slots_, sizeof(result), cudaMemcpyDeviceToHost);
+        if (result.status & invalid_input)
+            throw std::invalid_argument("A particle value is nonfinite or a position is outside the domain");
+        if (!TrackRows && (result.status & needs_exceptions))
+            return result.status;
+
+        const auto &total = result.total;
+        chunk.tile_tables = std::make_unique<DeviceBuffer<uint32_t>>(total.blocks + (total.blocks + 1) / 2);
+        auto *tables = chunk.tile_tables->get();
         const PackedTiles output{chunk.cells.allocate_packed(total.codes, total.blocks, total.cell_words),
                                  chunk.counts.allocate_packed(total.codes, total.blocks, total.count_words),
-                                 blocks.get()};
+                                 tables, reinterpret_cast<uint16_t *>(tables + total.blocks)};
         compact_tiles<<<slots_, 128, 0, cuda_stream()>>>(view(), offsets.get(), output);
         cuda_check(cudaGetLastError());
 
         chunk.runs = total.runs;
-        std::vector<TileBlock> metadata(total.blocks);
-        blocks.download(metadata.data(), total.blocks);
-        chunk.tile_runs.reserve(total.blocks);
-        chunk.totals.reserve(total.blocks);
-        for (const TileBlock &block : metadata) {
-            chunk.tile_runs.push_back(block.runs);
-            chunk.totals.push_back(block.particles);
-        }
+        return result.status;
     }
 
 private:

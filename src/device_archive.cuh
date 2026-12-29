@@ -1,6 +1,5 @@
 #pragma once
 
-#include "device_crc.cuh"
 #include "fast_tiles.cuh"
 
 namespace hpz::detail {
@@ -33,7 +32,7 @@ __global__ void chunk_boundaries(const TileLayout *offsets, uint32_t slots, uint
         ends[i] = *status ? TileLayout{} : offsets[min(slots, (i + 1) * stride)];
 }
 
-// The v1 payload has no alignment padding, even after odd selector counts.
+// The payload has no alignment padding, even after odd selector counts.
 template<class T>
 __device__ void store_unaligned(uint8_t *dst, T value) {
     memcpy(dst, &value, sizeof(T));
@@ -85,24 +84,98 @@ namespace hpz {
 struct DeviceCompressor::Workspace {
     int device;
     detail::DeviceBuffer<uint32_t> range{12};
-    detail::DeviceBuffer<detail::CrcShift> powers{detail::crc_shifts().size()};
     std::unique_ptr<detail::PositionSlots> tiles;
     uint32_t rows{}, bits{}, tile{};
     detail::Storage<detail::TileLayout> offsets, ends;
     detail::Storage<uint8_t> scan, output;
     detail::Storage<detail::Payload> payloads;
-    detail::Storage<detail::CrcRegion> regions;
-    detail::Storage<uint32_t> partials;
 
-    explicit Workspace(int id) : device(id) {
-        powers.upload(detail::crc_shifts().data(), detail::crc_shifts().size());
-    }
+    explicit Workspace(int id) : device(id) {}
 
     DeviceArchive staged(const Fields &fields, const Options &options) {
         const auto file = hpz::compress(fields, options);
         auto *result = output.reserve(file.size());
         detail::cuda_transfer(result, file.data(), file.size(), cudaMemcpyHostToDevice);
         return {result, file.size()};
+    }
+
+    // FAST six-field chunks use the ordinary encoder, but none of the
+    // packed streams or tile tables need to pass through a host archive.
+    // Keep just one chunk live. Grow the final archive geometrically if
+    // subsequent chunks are larger than the first one.
+    DeviceArchive joint(const Fields &fields, const Options &options) {
+        using namespace detail;
+        const auto grid = measure_extent(fields, options.chunk, 0, 6, range.get());
+        const auto position = make_position_params(grid, field_bounds(grid, 0, options.eb_mode, options.eps_pos));
+        const auto velocity = make_velocity_params(grid, field_bounds(grid, 3, options.eb_mode, options.eps_vel),
+                                                   position.bits);
+        if (!velocity.bits || velocity.shift)
+            return {};
+        const uint32_t chunks = 1 + (fields.n - 1) / options.chunk;
+        auto directory = begin_file(options, fields.n, chunks);
+        size_t length = directory.size();
+        ExecutionStream stream;
+        for (uint32_t i = 0; i < chunks; ++i) {
+            const size_t offset = size_t(i) * options.chunk;
+            const uint32_t n = std::min<uint64_t>(options.chunk, fields.n - offset);
+            const auto input = InputChunk(fields, offset, n, 6).view();
+            auto chunk = [&] {
+                const StreamBinding bind(stream);
+                return position.bits + velocity.key_bits <= 32 ?
+                    encode_fast_chunk<uint32_t>(input, n, grid, position, velocity, options.tile, options.entropy) :
+                    encode_fast_chunk<uint64_t>(input, n, grid, position, velocity, options.tile, options.entropy);
+            }();
+            if (!chunk.exceptions.empty())
+                return {};
+            size_t bytes;
+            auto header = device_chunk_header(chunk, directory, i, length, bytes);
+            if (bytes > SIZE_MAX - length)
+                throw std::length_error("HPZ archive too large");
+            const size_t end = length + bytes;
+            if (output.capacity < end) {
+                if (!i) {
+                    const size_t estimate = bytes <= (SIZE_MAX - length) / chunks ? length + bytes * chunks : end;
+                    output.reserve(estimate);
+                } else {
+                    Storage<uint8_t> larger;
+                    auto *dst = larger.reserve(std::max(end, length + std::min(length, SIZE_MAX - length)));
+                    cuda_transfer(dst + directory.size(), output.buffer->get() + directory.size(),
+                                  length - directory.size(), cudaMemcpyDeviceToDevice, stream.get());
+                    std::swap(output, larger);
+                }
+            }
+            auto *file = output.buffer->get();
+            CopyBatch batch;
+            auto append = [&](const void *src, size_t count, cudaMemcpyKind kind) {
+                if (count > end - length)
+                    throw std::logic_error("HPZ device chunk overflow");
+                batch.copy(file + length, src, count, kind, stream.get());
+                length += count;
+            };
+            append(header.data(), header.size(), cudaMemcpyHostToDevice);
+            auto packed = [&](const Stream &s) {
+                if (s.token) {
+                    append(s.codes.data(), s.codes.size(), cudaMemcpyHostToDevice);
+                    append(s.token_sizes->get(), sizeof(uint16_t) * s.token_blocks, cudaMemcpyDeviceToDevice);
+                    append(s.encoded->get(), sizeof(uint32_t) * s.word_count, cudaMemcpyDeviceToDevice);
+                } else {
+                    const auto *src = reinterpret_cast<const uint8_t *>(s.encoded->get());
+                    append(src + s.padding(), stream_bytes(s), cudaMemcpyDeviceToDevice);
+                }
+            };
+            packed(chunk.cells);
+            packed(chunk.counts);
+            for (const auto &axis : chunk.residuals)
+                packed(axis);
+            packed(chunk.gaps);
+            append(chunk.tile_tables->get(), 6 * chunk.cells.size_count(), cudaMemcpyDeviceToDevice);
+            if (length != end)
+                throw std::logic_error("HPZ device chunk underflow");
+            if (i + 1 == chunks)
+                batch.copy(file, directory.data(), directory.size(), cudaMemcpyHostToDevice, stream.get());
+            batch.finish();
+        }
+        return {output.buffer->get(), length};
     }
 
     DeviceArchive encode(const Fields &fields, const Options &options) {
@@ -159,11 +232,10 @@ struct DeviceCompressor::Workspace {
         using namespace detail;
         const uint32_t chunks = ends.size();
         auto directory = begin_file(options, fields.n, chunks);
-        std::vector<CrcRegion> checks(chunks);
+        std::vector<size_t> starts(chunks);
         std::vector<Payload> layout(chunks);
         std::vector<std::vector<uint8_t>> headers(chunks);
         size_t length = directory.size();
-        uint32_t partial_count = 0, max_blocks = 0;
         TileLayout base{};
         for (uint32_t i = 0; i < chunks; ++i) {
             const auto &end = ends[i];
@@ -177,27 +249,21 @@ struct DeviceCompressor::Workspace {
             chunk.cells.device_sizes = chunk.counts.device_sizes = p.size.blocks;
             chunk.cells.word_count = p.size.cell_words;
             chunk.counts.word_count = p.size.count_words;
-            auto &r = checks[i];
-            r.start = length;
-            headers[i] = device_chunk_header(chunk, directory, i, length, r.bytes, r.crc_offset);
-            r.blocks = (r.bytes + crc_bytes - 1) / crc_bytes;
-            r.partial = partial_count;
-            partial_count += r.blocks;
-            max_blocks = std::max(max_blocks, r.blocks);
-            length += r.bytes;
+            starts[i] = length;
+            size_t bytes;
+            headers[i] = device_chunk_header(chunk, directory, i, length, bytes);
+            length += bytes;
             base = end;
         }
         auto *file = output.reserve(length);
         auto *device_layout = payloads.reserve(chunks);
-        auto *device_checks = regions.reserve(chunks);
-        auto *partial = partials.reserve(partial_count);
         auto upload = [](void *dst, const void *src, size_t bytes) {
             cuda_check(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, cuda_stream()));
         };
         upload(file, directory.data(), directory.size());
         for (uint32_t i = 0; i < chunks; ++i) {
             auto &p = layout[i];
-            auto *start = file + checks[i].start;
+            auto *start = file + starts[i];
             upload(start, headers[i].data(), headers[i].size());
             p.cells = start + headers[i].size();
             const size_t tables = p.size.codes + 2 * p.size.blocks;
@@ -206,10 +272,7 @@ struct DeviceCompressor::Workspace {
             p.runs = p.totals + 4 * p.size.blocks;
         }
         upload(device_layout, layout.data(), chunks * sizeof(Payload));
-        upload(device_checks, checks.data(), chunks * sizeof(CrcRegion));
         pack_archive<<<slots, 128>>>(tiles->view(), prefix, device_layout, stride);
-        crc_partials<<<dim3(max_blocks, chunks), crc_threads>>>(file, device_checks, partial, powers.get());
-        crc_finish<<<chunks, crc_threads>>>(file, device_checks, partial, powers.get());
         cuda_check(cudaGetLastError());
         cuda_check(cudaStreamSynchronize(nullptr));
         return {file, length};
@@ -228,6 +291,19 @@ DeviceArchive DeviceCompressor::compress(const Fields &fields, const Options &op
     const DeviceGuard device(options.device);
     if (!workspace_ || workspace_->device != options.device)
         workspace_ = std::make_unique<Workspace>(options.device);
+    if (fields.n && !options.positions_only && options.mode == Mode::Fast && !options.domain) {
+        try {
+            auto archive = workspace_->joint(fields, options);
+            if (archive.data)
+                return archive;
+        } catch (const CudaError &failure) {
+            if (failure.code != cudaErrorMemoryAllocation)
+                throw;
+            cudaGetLastError();
+            workspace_->output = {};
+        }
+        return workspace_->staged(fields, options);
+    }
     // A 63-bit key needs up to 63/32 words per row in the uint32 scan.
     if (!fields.n || fields.n > INT32_MAX || !options.positions_only || options.mode != Mode::Fast ||
         options.domain || options.chunk % options.tile)

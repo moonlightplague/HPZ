@@ -62,14 +62,47 @@ std::vector<uint64_t> offsets(const std::vector<T> &sizes) {
     return result;
 }
 
+// Keep offsets and token lookup tables alive through this stage. Read the
+// decoder status on the same stream, so no separate upload fence is needed.
+class DecodeUploads {
+public:
+    void upload_offsets(uint64_t *dst, const Stream &stream) {
+        tables_.push_back(offsets(stream.sizes));
+        const auto &table = tables_.back();
+        copy(dst, table.data(), table.size() * sizeof(uint64_t));
+    }
+    void copy(void *dst, const void *src, size_t bytes) {
+        batch_.copy(dst, src, bytes, cudaMemcpyHostToDevice);
+    }
+    std::vector<uint16_t> &lookup(size_t count) {
+        return lookups_.emplace_back(count);
+    }
+    void check(const uint32_t *error, const char *message) {
+        batch_.copy(&bad_, error, sizeof(bad_), cudaMemcpyDeviceToHost);
+        finish();
+        if (bad_)
+            throw std::runtime_error(message);
+    }
+    void finish() { batch_.finish(); }
+
+private:
+    std::vector<std::vector<uint64_t>> tables_;
+    std::vector<std::vector<uint16_t>> lookups_;
+    uint32_t bad_{};
+    CopyBatch batch_;
+};
+
 class UploadedStream {
 public:
-    explicit UploadedStream(const Stream &stream)
+    explicit UploadedStream(const Stream &stream, DecodeUploads *stage = nullptr)
         : codes_(stream.codes.size()), offsets_(stream.sizes.size() + 1), words_(stream.word_count) {
-        const auto word_offsets = offsets(stream.sizes);
-        codes_.upload(stream.codes.data(), stream.codes.size());
-        offsets_.upload(word_offsets.data(), word_offsets.size());
-        stream.upload_words(words_.get());
+        DecodeUploads local;
+        auto &batch = stage ? *stage : local;
+        batch.copy(codes_.get(), stream.codes.data(), stream.codes.size());
+        batch.upload_offsets(offsets_.get(), stream);
+        batch.copy(words_.get(), stream.file_words, stream.word_count * sizeof(uint32_t));
+        if (!stage)
+            batch.finish();
     }
 
     StreamView view() const { return {codes_.get(), offsets_.get(), words_.get()}; }

@@ -6,8 +6,6 @@
 #include "../src/velocity_quantization.cuh"
 #include "hpz/hpz.hpp"
 
-#include <zlib.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -142,9 +140,10 @@ void token_code_roundtrip() {
     stream.encoded->download(file.data() + 1, stream.word_count);
     stream.encoded.reset();
     stream.file_words = file.data() + 1;
+    DecodeUploads uploads;
     decode_token_stream(stream, n, gap_token_contexts, slice_sizes.get(), device_contexts.get(),
-                        destination.get(), error.get());
-    check_decode_error(error, "Token decoder rejected a valid stream");
+                        destination.get(), error.get(), uploads);
+    uploads.check(error.get(), "Token decoder rejected a valid stream");
     destination.download(decoded.data(), n);
     for (uint32_t i = 0; i < n; ++i) {
         const uint64_t expected = i % superblock < lengths[i / superblock] ? values[i] : UINT64_MAX;
@@ -153,7 +152,7 @@ void token_code_roundtrip() {
     stream.codes[0] = token_code_bits + 1;
     rejects([&] {
         decode_token_stream(stream, n, gap_token_contexts, slice_sizes.get(), device_contexts.get(),
-                            destination.get(), error.get());
+                            destination.get(), error.get(), uploads);
     });
 }
 
@@ -247,18 +246,19 @@ void positions_roundtrip(hpz::EbMode mode, double eps, bool on_device) {
 
     rejects([&] { hpz::decompress_chunk(file.data(), file.size(), 1, out); });
     rejects([&] { hpz::inspect(file.data(), file.size() - 1); });
+    check(file[4] == 2 && file[5] == 0 && file[64] == 84, "v2 compact directory");
     auto damaged = file;
+    damaged[4] = 3;
+    rejects([&] { hpz::inspect(damaged.data(), damaged.size()); });
+    damaged = file;
     damaged.back() ^= 1;
     rejects([&] { hpz::decompress(damaged.data(), damaged.size(), out, false); });
 
-    // Change a code and recompute the CRC to exercise validation during GPU decode.
-    constexpr size_t chunk_offset = 64 + 24;
+    // Exercise validation during GPU decode.
+    constexpr size_t chunk_offset = 64 + 20;
     constexpr size_t first_code = chunk_offset + 128 + 2 * 22;
     damaged = file;
     damaged[first_code] = 255;
-    const auto crc = crc32_z(0, damaged.data() + chunk_offset, damaged.size() - chunk_offset);
-    for (int i = 0; i < 4; ++i)
-        damaged[64 + 20 + i] = static_cast<uint8_t>(crc >> (i * 8));
     rejects([&] { hpz::decompress(damaged.data(), damaged.size(), out, false); });
 }
 
@@ -319,7 +319,7 @@ void six_field_roundtrip(float scale, double position_bound, bool lorenzo, bool 
     const auto file = hpz::compress(encoder_input, options);
     const auto info = hpz::inspect(file.data(), file.size());
     check(info.particles == n && !info.positions_only, "Six-field file flags");
-    constexpr size_t scheme = 64 + 24 + 12;
+    constexpr size_t scheme = 64 + 20 + 12;
     check(file[scheme] == (lorenzo ? 2 : 1), "Velocity scheme selection");
     check(hpz::decompress_chunk(file.data(), file.size(), 0, out) == n, "Six-field random access");
     if (on_device) {
@@ -382,7 +382,7 @@ void lossless_exceptions(hpz::Mode mode = hpz::Mode::High) {
     options.entropy = hpz::Entropy::Golomb;
     options.eb_mode = hpz::EbMode::RelMin;
     auto file = hpz::compress(input, options);
-    constexpr size_t exception_count = 64 + 24 + 120;
+    constexpr size_t exception_count = 64 + 20 + 120;
     check(file[exception_count] == 7, "Exception count");
     float output[6][n]{};
     float *out[] = {output[0], output[1], output[2], output[3], output[4], output[5]};
@@ -408,8 +408,9 @@ void lossless_exceptions(hpz::Mode mode = hpz::Mode::High) {
 
 void legacy_multiset(const char *path) {
     std::ifstream fixture(path, std::ios::binary);
-    const std::vector<uint8_t> file{std::istreambuf_iterator<char>(fixture), {}};
-    check(!file.empty(), "Packed M2 fixture");
+    std::vector<uint8_t> file{std::istreambuf_iterator<char>(fixture), {}};
+    check(file.size() >= 88 && file[4] == 1, "Packed M2 v1 fixture");
+    file[84] ^= 1; // A v1 reader must skip the unused legacy checksum here.
     const float x[] = {0, 1, 2, 0.1f}, y[] = {2, 3, 4, 2.1f}, z[] = {4, 5, 6, 4.1f};
     const float vx[] = {-1, 0, 2, 2}, vy[] = {2, 1, 5, 1}, vz[] = {3, 10, 6, 3};
     const hpz::Fields original{x, y, z, vx, vy, vz, 4};
@@ -635,6 +636,21 @@ void device_archives() {
         compare();
     }
     options.eps_pos = 0;
+    compare();
+    fields.n = n;
+    fields.vx = dx.get();
+    fields.vy = dy.get();
+    fields.vz = dz.get();
+    options.positions_only = false;
+    for (uint32_t tile : {1024, 2048, 4096}) {
+        options.tile = tile;
+        for (double eps : {1e-2, 1e-3, 1e-5}) {
+            options.eps_pos = eps;
+            options.eps_vel = 1e-3;
+            compare();
+        }
+    }
+    options.eps_pos = options.eps_vel = 0;
     compare();
     fields.on_device = false;
     rejects([&] { compressor.compress(fields, options); });

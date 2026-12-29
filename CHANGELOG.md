@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Write HPZ v2 archives with 20-byte directory entries and no CRC32.
+  Read v1 archives while skipping the old checksum. Older readers cannot
+  open v2 archives. Use external integrity checks when needed.
+- Keep FAST six-field multiset payloads on the GPU during device packing.
+  Batch host transfers, order prefetch with events and reduce shared memory
+  for 4096-row joint tiles. Reuse existing input slots.
+- Overlap the position-field download with velocity reconstruction for
+  single-worker host decoding. Reuse scan storage and segment bases in the
+  velocity decoder, and halve Token lookup staging with 256-thread blocks.
+
 - Refresh the 36 device measurements, plot and report with the XYZ range
   scan excluded. Preserve a link to the previous timing definition.
 

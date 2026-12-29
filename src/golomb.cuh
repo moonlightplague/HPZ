@@ -162,13 +162,14 @@ __device__ inline uint64_t read_bits(const uint32_t *words, uint32_t pos, int wi
     return value;
 }
 
-template<int Items>
-using WriteScan = cub::BlockScan<unsigned long long, superblock / Items>;
+template<int Items, bool Compact = false>
+using WriteScan = cub::BlockScan<unsigned long long, superblock / Items,
+                                 Compact ? cub::BLOCK_SCAN_WARP_SCANS : cub::BLOCK_SCAN_RAKING>;
 
-template<class T, int Items>
+template<bool Compact = false, class T, int Items>
 __device__ void write_items(const T (&values)[Items], const int (&codes)[Items],
                             uint32_t size, uint32_t *output, uint32_t *words,
-                            typename WriteScan<Items>::TempStorage &scan) {
+                            typename WriteScan<Items, Compact>::TempStorage &scan) {
     if (size == 0)
         return;
     constexpr int block_size = superblock / Items;
@@ -198,9 +199,9 @@ __device__ void write_items(const T (&values)[Items], const int (&codes)[Items],
         lengths[j] = (static_cast<unsigned long long>(unary) << 32) | width;
     }
     if constexpr (Items == 1)
-        WriteScan<Items>(scan).ExclusiveSum(lengths[0], offsets[0], total);
+        WriteScan<Items, Compact>(scan).ExclusiveSum(lengths[0], offsets[0], total);
     else
-        WriteScan<Items>(scan).ExclusiveSum(lengths, offsets, total);
+        WriteScan<Items, Compact>(scan).ExclusiveSum(lengths, offsets, total);
     __syncthreads();
 
 #pragma unroll

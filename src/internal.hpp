@@ -4,7 +4,6 @@
 #include "cuda_util.cuh"
 
 #include <cstdint>
-#include <future>
 #include <memory>
 #include <vector>
 
@@ -57,6 +56,8 @@ struct Stream {
     // Decode borrows potentially unaligned bytes from the caller's HPZ file.
     size_t word_count{};
     std::unique_ptr<DeviceBuffer<uint32_t>> encoded;
+    std::unique_ptr<DeviceBuffer<uint16_t>> token_sizes;
+    uint32_t token_blocks{};
     const uint8_t *file_words = nullptr;
 
     // Sliced encoders know the exact layout before writing. Leading padding
@@ -64,7 +65,7 @@ struct Stream {
     uint32_t device_codes{}, device_sizes{};
 
     size_t code_count() const { return device_sizes ? device_codes : codes.size(); }
-    size_t size_count() const { return device_sizes ? device_sizes : sizes.size(); }
+    size_t size_count() const { return device_sizes ? device_sizes : token_sizes ? token_blocks : sizes.size(); }
     size_t prefix_bytes() const { return code_count() + size_count() * sizeof(uint16_t); }
     size_t padding() const { return (4 - prefix_bytes() % 4) % 4; }
 
@@ -82,10 +83,6 @@ struct Stream {
         word_count = count;
         encoded = std::make_unique<DeviceBuffer<uint32_t>>(count);
         return encoded->get();
-    }
-
-    void upload_words(uint32_t *destination) const {
-        cuda_transfer(destination, file_words, word_count * sizeof(uint32_t), cudaMemcpyHostToDevice);
     }
 };
 
@@ -109,6 +106,8 @@ struct Chunk {
     Stream cells, counts;
     std::array<Stream, 3> residuals;
     Stream gaps;
+    // FAST writes both tables in file order, ready for a single copy.
+    std::unique_ptr<DeviceBuffer<uint32_t>> tile_tables;
     std::vector<uint32_t> totals;
     std::vector<uint16_t> tile_runs;
     std::vector<Exception> exceptions;
@@ -116,7 +115,7 @@ struct Chunk {
 
 struct ChunkEntry {
     size_t offset, bytes;
-    uint32_t n, crc;
+    uint32_t n;
 };
 
 struct Directory {
@@ -126,23 +125,12 @@ struct Directory {
 };
 
 std::vector<uint8_t> begin_file(const Options &options, uint64_t n, uint32_t chunks);
-// Serialize the same v1 headers for the host and device archive writers.
+// Serialize the same chunk headers for the host and device archive writers.
 std::vector<uint8_t> device_chunk_header(const Chunk &chunk, std::vector<uint8_t> &directory,
-                                         uint32_t index, size_t start, size_t &length, size_t &crc_offset);
-class PendingChunkCrc {
-public:
-    // Keep the payload address valid until finish() or destruction.
-    void start(const uint8_t *payload, size_t length, size_t crc_offset);
-    void finish(std::vector<uint8_t> &file);
-
-private:
-    size_t offset_{};
-    std::future<uint32_t> crc_;
-};
-
+                                         uint32_t index, size_t start, size_t &length);
 class OutputPreparation;
 void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, const Chunk &chunk,
-                  PendingChunkCrc *pending_crc = nullptr, OutputPreparation *preparation = nullptr);
+                  OutputPreparation *preparation = nullptr);
 Directory read_directory(const uint8_t *buf, size_t len);
 Chunk read_chunk(const uint8_t *buf, const ChunkEntry &entry, bool positions_only);
 

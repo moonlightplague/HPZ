@@ -12,7 +12,6 @@ int main() {
     options.positions_only = true;
     auto expected = begin_file(options, chunks, chunks);
     auto actual = expected;
-    PendingChunkCrc crc;
     OutputPreparation preparation(actual, chunks, true);
     Chunk chunk;
     chunk.n = chunk.runs = 1;
@@ -27,10 +26,10 @@ int main() {
         append_chunk(expected, i, chunks, chunk);
         preparation.begin(i);
         preparation.ready(chunk);
-        append_chunk(actual, i, chunks, chunk, &crc, &preparation);
+        append_chunk(actual, i, chunks, chunk, &preparation);
     }
     if (actual != expected) {
-        std::cerr << "Background output preparation changed the archive or its checksums\n";
+        std::cerr << "Background output preparation changed the archive\n";
         return 1;
     }
 }

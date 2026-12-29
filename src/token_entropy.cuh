@@ -148,6 +148,7 @@ void try_token_stream(Stream &stream, TokenInput<Values> input, uint64_t budget 
     if (golomb_bytes <= bins)
         return;
 
+    const bool defer_sizes = prepared_histogram != nullptr;
     // A prepared histogram was counted by the producer of the values.
     DeviceBuffer<uint32_t> histogram(prepared_histogram ? 0 : bins);
     if (!prepared_histogram) {
@@ -180,18 +181,20 @@ void try_token_stream(Stream &stream, TokenInput<Values> input, uint64_t budget 
 
     const uint32_t blocks = superblocks(input.n);
     DeviceBuffer<TokenCode> device_book(bins);
-    device_book.upload(book.data(), bins);
-    DeviceBuffer<uint16_t> sizes(blocks + 1);
+    uint64_t words;
+    CopyBatch codebook;
+    codebook.copy(device_book.get(), book.data(), bins * sizeof(TokenCode), cudaMemcpyHostToDevice);
+    auto sizes = std::make_unique<DeviceBuffer<uint16_t>>(blocks + 1);
     DeviceBuffer<uint64_t> offsets(blocks + 1);
-    plan_token_slices<<<blocks, token_threads, 0, cuda_stream()>>>(input, device_book.get(), sizes.get());
+    plan_token_slices<<<blocks, token_threads, 0, cuda_stream()>>>(input, device_book.get(), sizes->get());
     cuda_check(cudaGetLastError());
-    cuda_zero(sizes.get() + blocks, sizeof(uint16_t));
-    auto word_counts = thrust::make_transform_iterator(sizes.get(), WordCount{});
+    cuda_zero(sizes->get() + blocks, sizeof(uint16_t));
+    auto word_counts = thrust::make_transform_iterator(sizes->get(), WordCount{});
     with_cub_storage([&](void *temp, size_t &bytes) {
         return cub::DeviceScan::ExclusiveSum(temp, bytes, word_counts, offsets.get(), blocks + 1, cuda_stream());
     });
-    uint64_t words;
-    cuda_transfer(&words, offsets.get() + blocks, sizeof(words), cudaMemcpyDeviceToHost);
+    codebook.copy(&words, offsets.get() + blocks, sizeof(words), cudaMemcpyDeviceToHost);
+    codebook.finish();
     if (words * sizeof(uint32_t) + bins >= golomb_bytes)
         return;
 
@@ -200,8 +203,15 @@ void try_token_stream(Stream &stream, TokenInput<Values> input, uint64_t budget 
                                                                   offsets.get(), payload);
     cuda_check(cudaGetLastError());
     stream.codes = std::move(lengths);
-    stream.sizes.resize(blocks);
-    sizes.download(stream.sizes.data(), blocks);
+    if (defer_sizes) {
+        // Gap encoding already knows the number of slices. Leave the
+        // table with the payload until its final archive offset is known.
+        stream.token_sizes = std::move(sizes);
+        stream.token_blocks = blocks;
+    } else {
+        stream.sizes.resize(blocks);
+        sizes->download(stream.sizes.data(), blocks);
+    }
     stream.token = true;
 }
 
@@ -264,10 +274,10 @@ __global__ void decode_token_slices(const uint16_t *lookups, uint32_t tables, bo
 
 template<class T>
 void decode_token_stream(const Stream &stream, uint32_t n, uint32_t tables, const uint16_t *sizes,
-                         const uint8_t *contexts, T *output, uint32_t *error) {
+                         const uint8_t *contexts, T *output, uint32_t *error, DecodeUploads &uploads) {
     if (stream.codes.size() != size_t(tables) * token_symbols)
         throw std::runtime_error("Invalid HPZ file: token table length");
-    std::vector<uint16_t> lookups(size_t(tables) * token_lut_size);
+    auto &lookups = uploads.lookup(size_t(tables) * token_lut_size);
     for (uint32_t table = 0; table < tables; ++table) {
         const auto book = canonical_book(stream.codes.data() + table * token_symbols);
         for (int token = 0; token < token_symbols; ++token) {
@@ -283,10 +293,9 @@ void decode_token_stream(const Stream &stream, uint32_t n, uint32_t tables, cons
     DeviceBuffer<uint16_t> device_lut(lookups.size());
     DeviceBuffer<uint64_t> device_offsets(stream.sizes.size() + 1);
     DeviceBuffer<uint32_t> device_words(stream.word_count);
-    device_lut.upload(lookups.data(), lookups.size());
-    const auto word_offsets = offsets(stream.sizes);
-    device_offsets.upload(word_offsets.data(), word_offsets.size());
-    stream.upload_words(device_words.get());
+    uploads.copy(device_lut.get(), lookups.data(), lookups.size() * sizeof(uint16_t));
+    uploads.upload_offsets(device_offsets.get(), stream);
+    uploads.copy(device_words.get(), stream.file_words, stream.word_count * sizeof(uint32_t));
 
     int device, limit;
     cuda_check(cudaGetDevice(&device));
@@ -295,7 +304,9 @@ void decode_token_stream(const Stream &stream, uint32_t n, uint32_t tables, cons
     const bool stage = bytes <= limit;
     if (stage && bytes > 48 * 1024)
         cuda_check(cudaFuncSetAttribute(decode_token_slices<T>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));
-    constexpr int threads = 128;
+    // Nine gap contexts need 72 KiB per block, so one block resides per SM.
+    // Twice the threads per block halves LUT staging and doubles active warps.
+    constexpr int threads = 256;
     const uint32_t blocks = (superblocks(n) + threads - 1) / threads;
     decode_token_slices<<<blocks, threads, stage ? bytes : 0, cuda_stream()>>>(
         device_lut.get(), tables, stage, device_offsets.get(), device_words.get(), n, sizes, contexts, output, error);
