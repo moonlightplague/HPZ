@@ -2,6 +2,59 @@
 
 ## Compare HPZ FAST, XnYGZip and GPZ
 
+### Device input to complete device archive
+
+See the [RTX 5090 results and comparison plot](xyz-device.md).
+Use the source trees and data paths from the XYZ comparison below.
+The device benchmark does not require Nsight Systems.
+
+```sh
+CUDA_VISIBLE_DEVICES=0 bash benchmarks/xyz/throughput.sh --device HACC EXAALT HM1
+python3 -B benchmarks/xyz/plot_suite.py --device-dir build/device-throughput
+```
+
+The first command builds the encoders, records the environment, runs and
+verifies the full snapshots, then writes `device.md`, `device.csv` and
+`device.json` under `build/device-throughput`. Without dataset arguments it
+runs HACC alone. The optional Matplotlib command requires all three datasets.
+
+For each measurement the driver uploads the original float32 columns and
+computes the XYZ extrema on the GPU. **Timing starts after the range scan**
+and its min/max transfer and validation. The first completed scan triggers
+the CUDA start event and the wall timer. This also covers the scan inside
+both HPZ entry points. A retry cannot reset the timer.
+
+The measured interval includes bound calculation, coordinate scaling,
+codec-specific sampling, CPU work, kernel launches, allocations after the
+scan, intermediate copies, synchronization and complete archive assembly.
+The driver waits for all streams before recording the stop event. File I/O,
+the initial upload, final download and verification are excluded. The rate
+is `12 × points / (median event milliseconds × 1,000,000)` in decimal GB/s.
+
+Each dataset and target has one warm-up and five timed samples with reusable
+buffers. The first interval is reported separately using the same timing
+boundary. The synchronized wall clock provides a cross-check. The device
+reports mark `range_scan_timed` as false to distinguish earlier measurements
+that included the global XYZ scan.
+
+- HPZ FAST uses [DeviceCompressor](../docs/usage.md#device-input-and-device-archive)
+  with 1,024-point tiles, Golomb coding and 33,554,432-point chunks.
+  The baseline uses `hpz::compress` on device input and uploads its host
+  archive to the same endpoint. The verifier compares the optimized archive
+  with the reference bytes and runs the standard decoder.
+- XnYGZip calls upstream `compress_device` for the full snapshot. The benchmark
+  packs its XNG2 header and 16-bit block sizes immediately before the payload.
+  GPZ overwrites its input with a complete device archive. Both packages
+  include a 24-byte prefix containing three float64 inverse scale factors.
+  The decoder checks use the downloaded prefix, tables and payload.
+- All codecs compute coordinate ranges on the GPU on every call. XnYGZip
+  and GPZ accept one tolerance. Their timed adapters scale Y and Z on the
+  GPU for HACC and EXAALT. HM1 needs no scaling. The benchmark compares
+  requested per-axis bounds, so these rates include work that a native
+  single-absolute-bound benchmark could omit.
+
+### Host-to-host and active kernel measurements
+
 Run the XYZ compression benchmark from the HPZ root. The default command
 uses all 280,953,867 HACC medium points. The second command adds EXAALT
 and HyperMillennium HM1.

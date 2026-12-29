@@ -108,8 +108,8 @@ the host scan and chunk uploads. An allocation retry can cause additional
 transfers. The C++ API uses the same policy.
 
 For input already on the selected GPU, set `Fields::on_device = true` to
-reuse the caller's arrays for both passes. The compressed file is returned
-in host memory in all cases.
+reuse the caller's arrays for both passes. The original `hpz::compress`
+function returns the compressed file in host memory.
 
 ## Token entropy coding and verification statistics
 
@@ -131,3 +131,38 @@ host arrays. Allocate up to the compression chunk size per field for a single
 chunk output. `decompress_verified` verifies against the original fields and
 writes the decoded result to host arrays. Set `Options::streams` for compression
 or pass the stream count to the decode overloads.
+
+### Device input and device archive
+
+Use `hpz::DeviceCompressor` to keep the full XYZ input and the final HPZ v1
+archive on the selected GPU. Synchronize any producer streams before calling
+the compressor. The call returns when all output bytes are ready for download.
+
+```cpp
+hpz::Fields fields{dx, dy, dz, nullptr, nullptr, nullptr, n, true};
+hpz::Options options;
+options.positions_only = true;
+options.mode = hpz::Mode::Fast;
+options.tile = 1024;
+options.eps_pos = 1e-3;
+options.entropy = hpz::Entropy::Golomb;
+
+hpz::DeviceCompressor compressor;
+hpz::DeviceArchive archive = compressor.compress(fields, options);
+// archive.data points to archive.size bytes of GPU memory.
+```
+
+Reuse the compressor to amortize allocations. The compressor owns the
+returned memory. Finish reading it before the next call or destruction.
+Use one instance per concurrent caller. The device path scans the original
+coordinates each time, encodes all tiles together, packs the streams and
+computes CRC32 on the GPU. Only range, layout and header metadata cross
+the host boundary. Allow memory for the input, full-snapshot tile slots,
+scan scratch and the complete archive. The device path uses the default
+stream and preserves the configured chunk boundaries in the file.
+
+The optimized path covers FAST XYZ with up to 2,147,483,647 points,
+tile-aligned chunk sizes and no explicit domain. Empty input, other modes,
+six-field input, and retries for exceptional coordinates use the existing
+host archive writer followed by a device upload. These calls have the same
+device output contract and can be slower.

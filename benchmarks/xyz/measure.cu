@@ -1,5 +1,7 @@
 // Full-snapshot XYZ compression, including input preparation and host transfers.
 #include "hpz/hpz.hpp"
+#include "../../src/cuda_util.cuh"
+#include "../../src/extent.hpp"
 #include "cudaWarpCompress.cuh"
 #include "check.cuh"  // Generated from the upstream XnYGZip verifier by build.sh.
 
@@ -280,11 +282,13 @@ void run(const std::string &codec, const Columns &input, Columns &scaled, const 
     }
     std::cout << "}" << std::endl;
 }
+#include "device_measure.cuh"
 } // namespace
 
 int main(int argc, char **argv) try {
-    if (argc != 3 && (argc != 4 || std::string(argv[3]) != "--profile"))
-        throw std::runtime_error("Usage: measure DATASET XnYGZip|GPZ|HPZ|HPZ-FAST [--profile]");
+    const bool device = argc == 4 && std::string(argv[3]) == "--device";
+    if (!device && argc != 3 && (argc != 4 || std::string(argv[3]) != "--profile"))
+        throw std::runtime_error("Usage: measure DATASET XnYGZip|GPZ|HPZ|HPZ-FAST [--profile|--device]");
     const std::string codec = argv[2];
     if (codec != "XnYGZip" && codec != "GPZ" && codec != "HPZ" && codec != "HPZ-FAST")
         throw std::runtime_error("Unknown codec");
@@ -314,8 +318,13 @@ int main(int argc, char **argv) try {
     }
     const int segments[]{2, 2, 32, 64};
     const double targets[]{1e-2, 1e-3, 1e-4, 1e-5};
-    for (int i = 0; i < 4; ++i)
-        run(codec, input, scaled, ranges, targets[i], segments[i], argc == 4);
+    if (device && codec == "HPZ") throw std::runtime_error("Device suite requires HPZ-FAST");
+    for (int i = 0; i < 4; ++i) {
+        if (device)
+            run_device(codec, input, scaled, ranges, targets[i], segments[i]);
+        else
+            run(codec, input, scaled, ranges, targets[i], segments[i], argc == 4);
+    }
 } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';
     return 1;

@@ -500,20 +500,8 @@ bool OutputPreparation::finish(size_t required) {
     return false;
 }
 
-void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, const Chunk &chunk,
-                  PendingChunkCrc *pending_crc, OutputPreparation *preparation) {
-    const size_t expected_payload = payload_size(chunk);
-    const size_t expected_header = chunk_header_bytes(chunk);
-    if (expected_payload > std::numeric_limits<size_t>::max() - expected_header)
-        throw std::length_error("HPZ chunk is too large");
-    const bool prepared = preparation && preparation->finish(expected_header + expected_payload);
-    // Join the background resize before indexing the vector for the previous
-    // checksum. Finish reading its payload before the writer can reallocate.
-    if (pending_crc)
-        pending_crc->finish(file);
-    const size_t start = prepared ? preparation->start_offset() : file.size();
-    ArchiveWriter writer = prepared ? ArchiveWriter(file, start) : ArchiveWriter(file);
-
+static void write_chunk_header(ArchiveWriter &writer, const Chunk &chunk) {
+    const size_t start = writer.size();
     const PositionParams &position = chunk.position;
     const VelocityParams &velocity = chunk.velocity;
     const bool has_velocity = chunk.scheme != Scheme::Position;
@@ -566,6 +554,41 @@ void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, c
     }
     if (multiset)
         write_stream_header(writer, chunk.gaps, 5, gap_width, chunk.n - chunk.segments, chunk.sliced_velocities);
+}
+
+std::vector<uint8_t> device_chunk_header(const Chunk &chunk, std::vector<uint8_t> &directory,
+                                         uint32_t index, size_t start, size_t &length, size_t &crc_offset) {
+    std::vector<uint8_t> header;
+    header.reserve(chunk_header_bytes(chunk));
+    ArchiveWriter writer(header);
+    write_chunk_header(writer, chunk);
+    length = header.size() + stream_bytes(chunk.cells) + stream_bytes(chunk.counts) + 6 * chunk.cells.size_count();
+    const size_t offset = file_header_size + size_t(index) * entry_size;
+    ArchiveWriter entry(directory, offset);
+    put(entry, static_cast<uint64_t>(start));
+    put(entry, static_cast<uint64_t>(length));
+    put(entry, chunk.n);
+    crc_offset = entry.size();
+    return header;
+}
+
+void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, const Chunk &chunk,
+                  PendingChunkCrc *pending_crc, OutputPreparation *preparation) {
+    const size_t expected_payload = payload_size(chunk);
+    const size_t expected_header = chunk_header_bytes(chunk);
+    if (expected_payload > std::numeric_limits<size_t>::max() - expected_header)
+        throw std::length_error("HPZ chunk is too large");
+    const bool prepared = preparation && preparation->finish(expected_header + expected_payload);
+    // Join the background resize before indexing the vector for the previous
+    // checksum. Finish reading its payload before the writer can reallocate.
+    if (pending_crc)
+        pending_crc->finish(file);
+    const size_t start = prepared ? preparation->start_offset() : file.size();
+    ArchiveWriter writer = prepared ? ArchiveWriter(file, start) : ArchiveWriter(file);
+
+    write_chunk_header(writer, chunk);
+    const bool has_velocity = chunk.scheme != Scheme::Position;
+    const bool multiset = chunk.scheme == Scheme::Multiset;
 
     // Estimate the final size from the first chunk before downloading its
     // payload. Fall back to geometric growth for uneven chunks.
