@@ -18,7 +18,7 @@ __global__ void narrow_sizes(const uint32_t *sizes, uint16_t *out, int count) {
         out[i] = uint16_t(sizes[i]);
 }
 
-struct DeviceTimer {
+struct DeviceTimer final : hpz::detail::DeviceRangeObserver {
     cudaEvent_t start, stop;
     using Clock = std::chrono::steady_clock;
     Clock::time_point wall;
@@ -26,15 +26,29 @@ struct DeviceTimer {
         XNYG_CHECK(cudaEventCreate(&start));
         XNYG_CHECK(cudaEventCreate(&stop));
     }
-    ~DeviceTimer() { cudaEventDestroy(start); cudaEventDestroy(stop); }
+    ~DeviceTimer() {
+        if (hpz::detail::device_range_observer == this)
+            hpz::detail::device_range_observer = nullptr;
+        cudaEventDestroy(start);
+        cudaEventDestroy(stop);
+    }
 
-    void begin() {
-        XNYG_CHECK(cudaDeviceSynchronize()); // Input upload completed on every stream.
+    // HPZ scans inside compress(). The other codecs use the same scan in
+    // their adapter. Arm before either call and start only after min/max.
+    void arm() {
+        if (hpz::detail::device_range_observer)
+            throw std::logic_error("Device range timer already armed");
+        hpz::detail::device_range_observer = this;
+    }
+    void range_ready() override {
+        XNYG_CHECK(cudaDeviceSynchronize());
         XNYG_CHECK(cudaEventRecord(start));
         XNYG_CHECK(cudaEventSynchronize(start)); // CPU work starts after this timestamp.
         wall = Clock::now();
     }
     float finish(double &elapsed) {
+        if (hpz::detail::device_range_observer)
+            throw std::logic_error("No completed device range scan before compression");
         XNYG_CHECK(cudaDeviceSynchronize()); // Include nonblocking worker streams.
         XNYG_CHECK(cudaEventRecord(stop));
         XNYG_CHECK(cudaEventSynchronize(stop));
@@ -141,7 +155,7 @@ void run_device(const std::string &codec, const Columns &input, Columns &scaled,
         for (int a = 0; a < 3; ++a)
             XNYG_CHECK(cudaMemcpy(xyz + a * n, input[a].data(), axis_bytes, cudaMemcpyHostToDevice));
         hpz::DeviceArchive package{};
-        timer.begin();
+        timer.arm();
         if (hp) {
             package = encoder.compress(device, options);
         } else {
@@ -192,7 +206,7 @@ void run_device(const std::string &codec, const Columns &input, Columns &scaled,
         // identical device endpoint, then verify the two packages byte for byte.
         DeviceBuffer<uint8_t> staged(bytes);
         for (int rep = -1; rep < 5; ++rep) {
-            timer.begin();
+            timer.arm();
             const auto old = hpz::compress(device, options);
             if (old.size() != bytes) throw std::runtime_error("HPZ package size mismatch");
             XNYG_CHECK(cudaMemcpy(staged.get(), old.data(), bytes, cudaMemcpyHostToDevice));
@@ -215,7 +229,7 @@ void run_device(const std::string &codec, const Columns &input, Columns &scaled,
         errors = check_package(input, scaled, ranges, gp, segment, eps, file);
     }
     std::cout << std::setprecision(17) << "{\"codec\":\"" << codec << "\",\"target\":" << target
-              << ",\"points\":" << n << ",\"bytes\":" << bytes << ",\"first_ms\":" << first_ms
+              << ",\"range_scan_timed\":false,\"points\":" << n << ",\"bytes\":" << bytes << ",\"first_ms\":" << first_ms
               << ",\"event_ms\":"; print_array(events);
     std::cout << ",\"wall_ms\":"; print_array(wall);
     std::cout << ",\"ranges\":"; print_array(ranges);

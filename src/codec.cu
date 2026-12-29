@@ -9,6 +9,8 @@
 #include <thrust/iterator/counting_iterator.h>
 
 namespace hpz::detail {
+thread_local DeviceRangeObserver *device_range_observer = nullptr;
+
 namespace {
 
 template<class Key>

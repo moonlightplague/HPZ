@@ -153,6 +153,10 @@ inline Extent measure_extent(const Fields &fields, uint32_t chunk_size, int firs
         if (!std::isfinite(extent.lo[axis]) || !std::isfinite(extent.hi[axis]))
             throw std::invalid_argument("Particle fields must contain finite values");
     }
+    if (auto *observer = device_range_observer) {
+        device_range_observer = nullptr;
+        observer->range_ready();
+    }
     return extent;
 }
 

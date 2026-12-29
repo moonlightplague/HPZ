@@ -29,6 +29,8 @@ def summarize(row, dataset, codec, target):
     n = DATASETS[dataset]
     if (row["points"] != n or row["codec"] != codec or row["target"] != target or row["bytes"] <= 0):
         raise ValueError(f"Unexpected result for {dataset} {codec} {target}")
+    if row.get("range_scan_timed") is not False:
+        raise ValueError("Expected a measurement starting after the XYZ range scan. Rerun --device.")
     times = ["event_ms", "wall_ms"]
     if codec == "HPZ-FAST":
         times.extend(["baseline_ms", "baseline_wall_ms"])
@@ -54,14 +56,16 @@ def report(rows):
         w = csv.writer(output, lineterminator="\n")
         w.writerow(["dataset", "relative_target", "codec", "points", "cuda_event_ms", "wall_ms",
                     "GB_s", "first_ms", "package_bytes", "compression_ratio", "psnr_db",
-                    "axes_over_target", "baseline_GB_s"])
+                    "axes_over_target", "baseline_GB_s", "range_scan_timed"])
         for r in rows:
             w.writerow([r["dataset"], r["target"], r["codec"], r["points"],
                         round(median(r["event_ms"]), 6), round(median(r["wall_ms"]), 6),
                         round(r["device_gb_s"], 2), round(r["first_ms"], 6), r["bytes"],
                         round(r["ratio"], 3), round(r["psnr_db"], 2), "".join(r["over_target"]) or "none",
-                        round(r["baseline_gb_s"], 2) if "baseline_gb_s" in r else ""])
+                        round(r["baseline_gb_s"], 2) if "baseline_gb_s" in r else "",
+                        r["range_scan_timed"]])
     lines = ["# Device input to complete device archive", "",
+             "Timing starts after the XYZ range scan and includes scaling and archive assembly.",
              "Rates in decimal GB/s use the median of five CUDA event intervals after one warm-up.",
              "Baseline HPZ includes uploading the host archive. Each CR includes all package bytes.",
              "See device.csv for the per-codec error checks and synchronized wall times.", "",

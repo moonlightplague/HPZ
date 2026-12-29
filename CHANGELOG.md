@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Start XYZ device timing after the global range scan for HPZ, XnYGZip and
+  GPZ. Mark the timing boundary in reports and reject incompatible samples.
+
 - Publish GPU input to GPU archive timings and reconstruction checks for
   the full HACC, EXAALT and HM1 snapshots with four per-axis tolerances.
 

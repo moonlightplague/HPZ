@@ -84,7 +84,7 @@ def throughput(mode):
         "gpu": ("GPU compression throughput", "Active CUDA kernels", "gpu_gb_s", "kernel_ns"),
         "total": ("Host-to-host compression throughput", "CPU work, GPU work and transfers, excluding file I/O",
                   "total_gb_s", "wall_ms"),
-        "device": ("Device-to-device compression throughput", "Original GPU data to complete GPU package",
+        "device": ("Device-to-device compression throughput", "After the XYZ range scan through device packaging",
                    "device_gb_s", "event_ms"),
     }[mode]
     fig, axes, y = layout(title, timing + ". Bars show medians and whiskers span five runs. "
@@ -143,6 +143,8 @@ if __name__ == "__main__":
         parser.error("The comparison plots require HACC, EXAALT and HM1 in a single run.")
     OUTPUT.mkdir(exist_ok=True)
     if args.device_dir:
+        if any(row.get("range_scan_timed") is not False for row in DATA):
+            parser.error("Expected device results recorded after the range scan. Rerun --device.")
         throughput("device")
     else:
         quality()

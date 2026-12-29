@@ -38,8 +38,8 @@ include file metadata.
 ## Device-to-device compression throughput
 
 The [full XYZ benchmark](../benchmarks/xyz-device.md) measures elapsed time
-from the original device columns to the complete device archive. It includes
-intermediate transfers and CPU work. See the
+from completion of the XYZ range scan to the complete device archive. It
+includes scaling, intermediate transfers and CPU work. See the
 [device API example](usage.md#device-input-and-device-archive).
 
 ## CUDA kernel throughput

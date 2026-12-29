@@ -18,22 +18,24 @@ verifies the full snapshots, then writes `device.md`, `device.csv` and
 `device.json` under `build/device-throughput`. Without dataset arguments it
 runs HACC alone. The optional Matplotlib command requires all three datasets.
 
-For each measurement, the driver uploads fresh, original float32 columns and
-synchronizes the GPU. It records and synchronizes a start event **before**
-the range scan or any other input processing. It waits for all streams
-before placing the stop event, then synchronizes that event. The timed
-interval includes CPU code, launches, allocations inside the compressor,
-intermediate copies, idle gaps, metadata and final device packing. Only
-after the stop event can the verifier download the package. The rate is
-`12 × points / (median event milliseconds × 1,000,000)` in decimal GB/s.
+For each measurement the driver uploads the original float32 columns and
+computes the XYZ extrema on the GPU. **Timing starts after the range scan**
+and its min/max transfer and validation. The first completed scan triggers
+the CUDA start event and the wall timer. This also covers the scan inside
+both HPZ entry points. A retry cannot reset the timer.
+
+The measured interval includes bound calculation, coordinate scaling,
+codec-specific sampling, CPU work, kernel launches, allocations after the
+scan, intermediate copies, synchronization and complete archive assembly.
+The driver waits for all streams before recording the stop event. File I/O,
+the initial upload, final download and verification are excluded. The rate
+is `12 × points / (median event milliseconds × 1,000,000)` in decimal GB/s.
 
 Each dataset and target has one warm-up and five timed samples with reusable
-buffers. The first invocation is reported separately. It includes HPZ's
-lazy workspace allocation. The driver preallocates the XnYGZip device
-buffers and GPZ scratch space, so first calls have different setup costs.
-The synchronized wall clock provides an independent check on the event
-interval. File I/O, the initial upload, final download and verification
-are excluded.
+buffers. The first interval is reported separately using the same timing
+boundary. The synchronized wall clock provides a cross-check. The device
+reports mark `range_scan_timed` as false to distinguish earlier measurements
+that included the global XYZ scan.
 
 - HPZ FAST uses [DeviceCompressor](../docs/usage.md#device-input-and-device-archive)
   with 1,024-point tiles, Golomb coding and 33,554,432-point chunks.
