@@ -1,5 +1,75 @@
 # HPZ phase-two validation
 
+## Compare HPZ FAST, XnYGZip and GPZ
+
+Run the XYZ compression benchmark from the HPZ root. The default command
+uses all 280,953,867 HACC medium points. The second command adds EXAALT
+and HyperMillennium HM1.
+
+```sh
+bash benchmarks/xyz/throughput.sh
+bash benchmarks/xyz/throughput.sh HACC EXAALT HM1
+```
+
+Use the [HPZ build dependencies](../README.md#installation), Python 3,
+GNU patch, OpenMP, and NVIDIA Nsight Systems (`nsys`). Place [XnYGZip at
+80fe1ac](https://github.com/Karshilov/XnYGZip/tree/80fe1acd87150d27b8b6b70cf0dfe4bbc2b2d969)
+and [GPZ at 27be4e6](https://github.com/hpdslab/GPZ/tree/27be4e61c80cdf0e975355ddcc28bb46b8ac4c7d)
+in sibling directories named `XnYGZip` and `GPZ`. Both checkouts stay
+read-only. The default build targets an RTX 5090 with CUDA 12.8. Use
+`bash benchmarks/xyz/throughput.sh --help` for GPU, compiler and path overrides.
+
+Each dataset needs its full `xx.f32`, `yy.f32` and `zz.f32` columns.
+See the [dataset paths](xyz-suite.md) and [codec settings](xyz-suite.md#codec-settings-and-verification).
+If the HM1 export is absent, the runner uses NumPy to export snapshot 7.
+
+The runner writes `throughput.md`, `throughput.csv`, `throughput.json` and
+`environment.txt` under `build/fast-throughput`. Choose a different
+`XYZ_BUILD_DIR` to retain previous runs. Host-to-host GB/s includes CPU
+work, scaling, transfers and synchronization, excluding disk I/O. Kernel
+GB/s counts active CUDA intervals from a separate trace. Each rate uses
+12 raw bytes per point and the median of five encodes after one warm-up.
+Check `axes_over_target` for any coordinate that missed its requested bound.
+
+After running all three datasets, use Matplotlib to plot the local results.
+This writes `xyz-suite-total.png`, `xyz-suite-gpu.png` and
+`xyz-suite-quality.png` beside the measurements.
+
+```sh
+python3 benchmarks/xyz/plot_suite.py --throughput-dir build/fast-throughput
+```
+
+### Measured XYZ throughput on December 29, 2026
+
+The run used HPZ `6b7212c` on one GeForce RTX 5090, a Threadripper PRO
+7985WX, CUDA 12.8 and Nsight Systems 2026.4.1. The FAST configuration
+uses 1,024-point tiles and Golomb coding. The host timer includes the
+16-thread input adapter for XnYGZip and GPZ. Verification uses a local
+GPZ decoder correction. The timed GPZ encoder is unchanged.
+
+At a relative target of `1e-3` per axis, the median host-to-host compression
+rates in GB/s were
+
+| Dataset | HPZ FAST | XnYGZip | GPZ |
+|:---|---:|---:|---:|
+| HACC | **20.44** | 12.54 | 13.19 |
+| EXAALT | **14.23** | 8.91 | 10.29 |
+| HM1 | **19.58** | 10.69 | 11.83 |
+
+HPZ FAST had the highest median host-to-host rate in 11 of 12 cases.
+GPZ led on HM1 at `1e-4` by 0.10 GB/s and led active kernel throughput
+in eight cases. HPZ FAST and XnYGZip met every bound. GPZ exceeded the
+bound on all three axes in each case by up to 0.523% of the requested
+tolerance. The five EXAALT timings varied enough that small differences
+in their medians should be treated cautiously.
+
+See the [36 results](results/fast-xyz-throughput.csv),
+[individual times, transfer volumes and errors](results/fast-xyz-throughput.json),
+[host-to-host plot](figures/fast-xyz-host.png) and
+[active kernel plot](figures/fast-xyz-kernels.png).
+
+## Earlier measurements
+
 See the [single-upload comparison](single-upload.md) for host compression
 timings, transfer counts and memory use on HACC medium.
 

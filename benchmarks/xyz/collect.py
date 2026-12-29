@@ -1,13 +1,15 @@
 """Combine XYZ quality data and unprofiled times with Nsight kernels."""
 
 import argparse
+import csv
 import json
 import math
+import os
 from pathlib import Path
 import sqlite3
 from statistics import median
 
-BUILD = Path("build/xyz")
+BUILD = Path(os.environ.get("XYZ_BUILD_DIR", "build/xyz"))
 RESULT = Path("benchmarks/results/hacc-xyz.json")
 CODECS = ("XnYGZip", "GPZ", "HPZ")
 SUITE_CODECS = ("HPZ-FAST", "XnYGZip", "GPZ")
@@ -105,16 +107,32 @@ def collect(codec, dataset=None):
     return runs
 
 
+def write_throughput_csv(path, results):
+    with path.open("w", newline="") as output:
+        writer = csv.writer(output, lineterminator="\n")
+        writer.writerow(["dataset", "relative_target", "codec", "points", "kernel_ms",
+                         "host_to_host_ms", "kernel_GB_s", "host_to_host_GB_s", "compressed_bytes",
+                         "compression_ratio", "psnr_db", "axes_over_target"])
+        for row in results:
+            writer.writerow([row["dataset"], row["target"], row["codec"], row["points"],
+                             median(row["kernel_ns"]) / 1e6, median(row["wall_ms"]),
+                             round(row["gpu_gb_s"], 2), round(row["total_gb_s"], 2), row["bytes"],
+                             round(row["ratio"], 3), round(row["psnr_db"], 2),
+                             "".join(row["over_target"]) or "none"])
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--fast", action="store_true", help="compare HPZ HIGH and FAST with XnYGZip")
     mode.add_argument("--suite", action="store_true", help="collect the HACC, HM1 and EXAALT comparison")
+    mode.add_argument("--datasets", nargs="+", choices=DATASETS,
+                      help="write FAST vs XnYGZip and GPZ results to the build directory")
     args = parser.parse_args()
-    if args.suite:
-        destination = RESULT.with_name("xyz-suite.json")
+    if args.suite or args.datasets:
+        destination = BUILD / "throughput.json" if args.datasets else RESULT.with_name("xyz-suite.json")
         results = []
-        for name in DATASETS:
+        for name in args.datasets or DATASETS:
             rows = [dict(dataset=name, **r) for codec in SUITE_CODECS
                     for r in collect(codec, name)]
             if len({tuple(r["ranges"]) for r in rows}) != 1:
@@ -126,11 +144,13 @@ if __name__ == "__main__":
         results = [row for codec in codecs for row in collect(codec)]
         results.sort(key=lambda row: -row["target"])
     destination.write_text(json.dumps(results, indent=2, allow_nan=False) + "\n")
+    if args.datasets:
+        write_throughput_csv(destination.with_suffix(".csv"), results)
     for row in results:
-        if args.suite and row["target"] == TARGETS[0] and row["codec"] == SUITE_CODECS[0]:
+        if (args.suite or args.datasets) and row["target"] == TARGETS[0] and row["codec"] == SUITE_CODECS[0]:
             print("\n##", row["dataset"], "\n")
             print("| Relative target | Codec | Compressed bytes | Total CR (×) | Bitrate (bits/point) "
-                  "| PSNR (dB) | GPU encode (GB/s) | Total encode (GB/s) | Fields over target |")
+                  "| PSNR (dB) | Active kernels (GB/s) | Host-to-host (GB/s) | Fields over target |")
             print("|---:|:---|---:|---:|---:|---:|---:|---:|:---|")
         print(f'| {row["target"]:.0e} | {row["codec"]} | {row["bytes"]:,} | {row["ratio"]:,.2f} '
               f'| {row["bits_per_point"]:.4f} | {row["psnr_db"]:.2f} | {row["gpu_gb_s"]:.1f} '
