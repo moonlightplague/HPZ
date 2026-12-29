@@ -128,24 +128,25 @@ void launch_range(Channels<const float> input, uint32_t n, uint32_t *range) {
     cuda_check(cudaGetLastError());
 }
 
-inline Extent measure_extent(const Fields &fields, uint32_t chunk_size, int first, int channels) {
+inline Extent measure_extent(const Fields &fields, uint32_t chunk_size, int first, int channels, uint32_t *scratch = nullptr) {
     Extent extent;
     if (first == channels)
         return extent;
     uint32_t range[12];
-    DeviceBuffer<uint32_t> device_range(12);
-    cuda_zero(device_range.get(), sizeof(range));
+    DeviceBuffer<uint32_t> storage(scratch ? 0 : 12);
+    auto *device_range = scratch ? scratch : storage.get();
+    cuda_zero(device_range, sizeof(range));
     for (uint64_t offset = 0; offset < fields.n; offset += chunk_size) {
         const uint32_t n = std::min<uint64_t>(fields.n - offset, chunk_size);
         const InputChunk input(fields, offset, n, channels);
         if (first == 3)
-            launch_range<3, 6>(input.view(), n, device_range.get());
+            launch_range<3, 6>(input.view(), n, device_range);
         else if (channels == 3)
-            launch_range<0, 3>(input.view(), n, device_range.get());
+            launch_range<0, 3>(input.view(), n, device_range);
         else
-            launch_range<0, 6>(input.view(), n, device_range.get());
+            launch_range<0, 6>(input.view(), n, device_range);
     }
-    device_range.download(range, 12);
+    cuda_transfer(range, device_range, sizeof(range), cudaMemcpyDeviceToHost);
     for (int axis = first; axis < channels; ++axis) {
         extent.lo[axis] = ordered_float(~range[2 * axis]);
         extent.hi[axis] = ordered_float(range[2 * axis + 1]);

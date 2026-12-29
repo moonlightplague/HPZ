@@ -126,6 +126,9 @@ struct Directory {
 };
 
 std::vector<uint8_t> begin_file(const Options &options, uint64_t n, uint32_t chunks);
+// Serialize the same v1 headers for the host and device archive writers.
+std::vector<uint8_t> device_chunk_header(const Chunk &chunk, std::vector<uint8_t> &directory,
+                                         uint32_t index, size_t start, size_t &length, size_t &crc_offset);
 class PendingChunkCrc {
 public:
     // Keep the payload address valid until finish() or destruction.

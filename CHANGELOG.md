@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add a reusable device-output compressor for FAST XYZ with GPU tile
+  compaction and IEEE CRC32. Verify byte equality with the existing writer.
+
 - Record 36 verified XYZ benchmark measurements on the RTX 5090 and
   support plotting local three-dataset runs without replacing earlier figures.
 

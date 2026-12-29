@@ -850,7 +850,7 @@ HostPlan host_plan(uint64_t rows, uint32_t chunks, int channels, const Options &
 
 } // namespace
 
-std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
+static void validate_compression(const Fields &fields, const Options &options, detail::Extent &domain) {
     using namespace detail;
     if (options.store_order)
         throw std::invalid_argument("HPZ compression uses codec order");
@@ -872,13 +872,20 @@ std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
         throw std::invalid_argument("Particle count exceeds the supported range");
 
     validate_stream_count(options.streams);
-    Extent domain;
     if (options.domain)
         apply_domain(domain, *options.domain);
+    if (fields.n)
+        validate_inputs(fields, options.positions_only ? 3 : 6);
+}
+
+std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
+    using namespace detail;
+    Extent domain;
+    validate_compression(fields, options, domain);
+    const uint64_t chunks = fields.n / options.chunk + (fields.n % options.chunk != 0);
     if (!fields.n)
         return begin_file(options, 0, 0);
     const int channels = options.positions_only ? 3 : 6;
-    validate_inputs(fields, channels);
 
     const DeviceGuard device(options.device);
     if (fields.on_device)
@@ -946,3 +953,5 @@ VerificationStats decompress_with_stats(const uint8_t *buf, size_t len, const Fi
 }
 
 } // namespace hpz
+
+#include "device_archive.cuh"

@@ -393,8 +393,11 @@ encode_xyz(Channels<const float> input, uint32_t n, Extent grid, PositionParams 
         }
     }
     if (__syncthreads_or(!ok)) {
-        if (threadIdx.x == 0)
+        if (threadIdx.x == 0) {
             atomicOr(status, needs_exceptions);
+            // The device writer scans before collecting the retry flag.
+            output.layouts[blockIdx.x] = {};
+        }
         return;
     }
 

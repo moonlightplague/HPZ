@@ -598,6 +598,48 @@ void compression_pool_scope() {
     }
 }
 
+void device_archives() {
+    constexpr size_t n = 2 * min_chunk + 379;
+    std::vector<float> x(n), y(n), z(n);
+    for (size_t i = 0; i < n; ++i) {
+        x[i] = float(i * 123457 % 112531) / 112531;
+        y[i] = float(i * 397 % 8761) / 150;
+        z[i] = float(i * 1151 % 113) - 40;
+    }
+    DeviceBuffer<float> dx(n), dy(n), dz(n);
+    dx.upload(x.data(), n);
+    dy.upload(y.data(), n);
+    dz.upload(z.data(), n);
+    hpz::Fields fields{dx.get(), dy.get(), dz.get(), nullptr, nullptr, nullptr, n, true};
+    hpz::DeviceCompressor compressor;
+    auto options = position_options();
+    options.mode = hpz::Mode::Fast;
+    options.chunk = min_chunk;
+    auto compare = [&] {
+        const auto expected = hpz::compress(fields, options);
+        const auto archive = compressor.compress(fields, options);
+        std::vector<uint8_t> bytes(archive.size);
+        cuda_check(cudaMemcpy(bytes.data(), archive.data, bytes.size(), cudaMemcpyDeviceToHost));
+        check(bytes == expected, "Device archive differs from original encoder");
+    };
+    for (uint32_t tile : {1024, 2048, 4096}) {
+        options.tile = tile;
+        for (double eps : {1e-2, 1e-5, 1e-3}) {
+            options.eps_pos = eps;
+            compare();
+        }
+    }
+    options.tile = 1024;
+    for (size_t count : {0, 1, 31, 32, 1024, 1025, 8193}) {
+        fields.n = count;
+        compare();
+    }
+    options.eps_pos = 0;
+    compare();
+    fields.on_device = false;
+    rejects([&] { compressor.compress(fields, options); });
+}
+
 void fast_xyz_ranges() {
     // Include identical tiles, varying digits separated by constant digits,
     // signed zeros and a tail. The extrema fall in different host partitions.
@@ -731,6 +773,7 @@ int main(int argc, char **argv) {
         lossless_exceptions(hpz::Mode::Fast);
         fast_positions();
         fast_xyz_ranges();
+        device_archives();
         fast_joint_tiles();
         six_field_roundtrip(1.0f, 0.25, false, false, 1024);
         six_field_roundtrip(256.0f, 0.001, true, false, 1024);
