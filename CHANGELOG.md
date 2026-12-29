@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Time complete device-to-device XYZ packages with synchronized CUDA events,
+  a wall-clock cross-check and byte comparisons against host-staged HPZ.
+
 - Add a reusable device-output compressor for FAST XYZ with GPU tile
   compaction and IEEE CRC32. Verify byte equality with the existing writer.
 
