@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Document automatic entropy selection, v1 ordering, GPU workspace
+  requirements and the unchanged six-field comparison protocol.
+
 - Select Golomb automatically for six-field FAST at tile size 4096 while
   preserving explicit Token, HIGH and XYZ behavior. Reduce K decoder
   scratch and directly reconstruct slices with no velocity gaps.

@@ -15,12 +15,32 @@ and restoration of input order are outside the task. For each field
 entire snapshot. Targets are `1e-2`, `1e-3`, `1e-4` and `1e-5`. Checks use
 original units, including any roundoff from scaling and reconstruction.
 
-HPZ uses the unmodified six-field FAST defaults with 4,096-particle tiles,
-33,554,432-particle chunks, three streams and token entropy coding.
-It sorts composite keys and codes velocities with knowledge of position
-cells. This differs from the 1,024-point Golomb configuration used in
-the XYZ study. The comparison gives each codec the same input, output
-contract and error budget while retaining its own position coder.
+HPZ uses six-field FAST defaults with 4,096-particle tiles,
+33,554,432-particle chunks, three configured streams and automatic
+entropy selection. This configuration now uses Golomb. The earlier
+[Token run](https://github.com/moonlightplague/HPZ/tree/444e5ad/benchmarks/six-field)
+used the same benchmark driver. No baseline patch or setting changed.
+The comparison gives each codec the same input, output contract and
+error budget while retaining its own position coder.
+
+### What changed in HPZ
+
+- [Joint tiles](../../src/joint_tiles.cuh) skip constant radix digits.
+  When full position and velocity keys fit together, the sorter narrows
+  the position keys after sorting. Each velocity slice generates its
+  symbols once and reuses them to choose codes and write the payload.
+  Golomb avoids building token histograms and decoding token tables.
+- Wider keys use a tile-local row number and one high Hilbert bit for
+  ties. Only the order within a cell changes. All velocity axes keep
+  their full quantized precision. The GPU gathers each axis and packs
+  its first differences in the same kernel. The v1 header describes this
+  order to existing decoders. See the [coding details](../../docs/method.md).
+- The [device writer](../../src/joint_archive.cuh) scans stream sizes,
+  compacts slots and computes per-chunk CRC32 on the GPU. The CPU still
+  constructs the small v1 directory and chunk headers. The device API
+  reuses storage. Host compression stages these inputs and downloads
+  the finished archive. The [API guide](../../docs/usage.md#device-input-and-device-archive)
+  describes workspace requirements and fallbacks.
 
 ### Keeping positions and velocities together
 
@@ -81,10 +101,9 @@ duration in decimal GB/s. Disk I/O, HM1 export and verification are excluded.
   cross-check. It begins after the full six-field GPU range scan and ends
   with all bytes ready for download, including any CPU work, intermediate
   copies, launches and synchronization. The adapters reuse device buffers.
-  HPZ's [six-field device path](../../src/device_archive.cuh) stages the
-  archive through host memory and uploads it again. Both transfers count.
-  This timing measures the complete API path and can differ substantially
-  from active kernel rates.
+  HPZ returns one contiguous GPU archive. Its metadata transfers, CPU
+  header assembly, compaction and CRC kernels all count. None of the
+  codecs downloads the final archive within the GPU timing interval.
 - **Active kernel rates** come from a separate Nsight Systems run of
   the host path. The [collector](../common/collect.py) takes the union
   of CUDA kernel intervals between synchronized markers. It includes
