@@ -1,109 +1,85 @@
-"""Regenerate the three HACC XYZ graphs from the checked-in samples."""
-
-import json
-from pathlib import Path
+"""Draw the XYZ comparison directly from the rows used for the CSV."""
 
 import matplotlib as mpl
+
 mpl.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.ticker import StrMethodFormatter
+from matplotlib.lines import Line2D
+from matplotlib.ticker import MaxNLocator
 
-ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "figures"
-ROWS = json.loads((ROOT / "results/hacc-xyz.json").read_text())
-SERIES = {"XnYGZip": ("#007F79", "o"), "GPZ": ("#CC561C", "s"), "HPZ": ("#3855B5", "D")}
-TARGETS = [1e-2, 1e-3, 1e-4, 1e-5]
-INK = "#162740"
-SUB = "#495E73"
-mpl.rcParams.update({
-    "font.family": "DejaVu Sans", "font.size": 11, "text.color": INK,
-    "axes.labelcolor": INK, "axes.labelpad": 9, "axes.edgecolor": "#9BACBF",
-    "axes.spines.top": False, "axes.spines.right": False, "axes.spines.left": False,
-    "axes.axisbelow": True, "grid.color": "#DFE6ED", "grid.linewidth": 0.9,
-    "xtick.color": SUB, "ytick.color": SUB, "xtick.major.size": 0, "ytick.major.size": 0,
-    "xtick.major.pad": 8, "ytick.major.pad": 7, "legend.frameon": False,
-})
+from .collect import CODECS, TARGETS
+
+COLORS = ("#3556AC", "#008172", "#BF500D")
+MARKERS = ("D", "o", "s")
+INK = "#172C47"
 
 
-def series(name):
-    return [next(r for r in ROWS if r["codec"] == name and r["target"] == t) for t in TARGETS]
+def panels(datasets, labels, title, note):
+    width = max(6, 4.5 * len(datasets))
+    height = 1.45 + 3.2 * len(labels)
+    fig, axes = plt.subplots(len(labels), len(datasets), squeeze=False, sharey="row",
+                             figsize=(width, height))
+    fig.subplots_adjust(left=.87/width, right=1-.22/width, bottom=.66/height,
+                        top=1-1.55/height, wspace=.10, hspace=.32)
+    fig.text(.035, 1-.33/height, title, weight="bold", fontsize=15, color=INK)
+    fig.text(.035, 1-.63/height, note, fontsize=9, color="#495E73")
+    legend = [Line2D([], [], marker=marker, color=color, label=codec)
+              for codec, color, marker in zip(CODECS, COLORS, MARKERS)]
+    fig.legend(handles=legend, ncol=3, loc="center left",
+               bbox_to_anchor=(.02, 1-.92/height), frameon=False)
+    for ax, ds in zip(axes[0], datasets):
+        ax.set_title(ds, loc="left", weight="bold", color=INK)
+    for group, label in zip(axes, labels):
+        group[0].set_ylabel(label, color=INK, labelpad=9)
+        for ax in group:
+            ax.spines[["top", "right", "left"]].set_visible(False)
+            ax.spines["bottom"].set_color("#A4B3C4")
+            ax.tick_params(length=0, pad=6, colors=INK)
+            ax.grid(axis="y", color="#DEE6EE")
+            ax.set_axisbelow(True)
+            ax.yaxis.set_major_locator(MaxNLocator(5))
+    return fig, axes
 
 
-def canvas(title, subtitle):
-    fig = plt.figure(figsize=(12, 5.8))
-    fig.text(.045, .916, title, fontsize=18, weight="bold")
-    fig.text(.045, .852, subtitle, color=SUB, fontsize=11)
-    return fig
+def draw_series(ax, series, xs, metric, color, marker):
+    ys = [r[metric] for r in series]
+    ax.plot(xs, ys, lw=2, color=color)
+    for x, y, r in zip(xs, ys, series):
+        exceeded = r["axes_over_target"] != "none"
+        ax.plot(x, y, marker=marker, color=color, ms=6, mew=1.5,
+                mfc="white" if exceeded else color)
 
 
-def save(fig, ax, filename):
-    fig.legend(*ax.get_legend_handles_labels(), loc="upper right", bbox_to_anchor=(.97, .978),
-               ncol=3, columnspacing=1.35, handlelength=1.6, handletextpad=.55)
-    fig.savefig(OUTPUT / f"hacc-xyz-{filename}.png", dpi=180, facecolor="white")
-    plt.close(fig)
-
-
-def distortion():
-    fig = canvas("HACC XYZ  /  Bitrate and reconstruction quality",
-                 "Each curve follows four relative targets from 1e−2 to 1e−5. Higher PSNR means less error.")
-    left = fig.add_axes([.087, .16, .487, .56])
-    right = fig.add_axes([.655, .16, .31, .56])
-    for ax, first in [(left, 0), (right, 2)]:
-        ax.grid()
-        for codec, (color, marker) in SERIES.items():
-            rows = series(codec)[first:]
-            ax.plot([r["bits_per_point"] for r in rows], [r["psnr_db"] for r in rows],
-                    marker=marker, color=color, linewidth=2.5, markersize=9,
-                    markeredgewidth=1.25, markeredgecolor="white", label=codec)
-        ax.set_xlabel("Bitrate (bits per XYZ point)")
-    left.set_title("All four targets  ·  log scale", loc="left", fontsize=12, pad=12, weight="bold")
-    left.set_ylabel("PSNR (dB)")
-    left.set_xscale("log")
-    left.minorticks_off()
-    left.set_xticks([.01, .03, .1, .3, 1, 3, 10, 30], ["0.01", "0.03", "0.1", "0.3", "1", "3", "10", "30"])
-    left.set_xlim(.0048, 35)
-    left.set_ylim(39, 113)
-    right.set_title("1e−4 and 1e−5  ·  linear scale", loc="left", fontsize=12, pad=12, weight="bold")
-    right.set_xlim(5, 25)
-    right.set_xticks([5, 10, 15, 20, 25])
-    right.set_ylim(82, 111)
-    right.set_yticks([85, 90, 95, 100, 105, 110])
-    save(fig, left, "quality")
-
-
-def throughput(gpu):
-    title = "GPU compression throughput" if gpu else "Total compression throughput"
-    scope = "CUDA kernels only, counting concurrent work once." if gpu else "Host to host, including CPU work and transfers, excluding file I/O."
-    fig = canvas("HACC XYZ  /  " + title, scope + "  Bars show medians and whiskers span five runs.")
-    ax = fig.add_axes([.095, .165, .88, .61])
-    ax.grid(axis="y")
-    for j, (codec, (color, _)) in enumerate(SERIES.items()):
-        rows = series(codec)
-        x = [i + .245 * (j-1) for i in range(4)]
-        y = [r["gpu_gb_s" if gpu else "total_gb_s"] for r in rows]
-        low, high = [], []
-        for row, value in zip(rows, y):
-            times = row["kernel_ns"] if gpu else [ms * 1e6 for ms in row["wall_ms"]]
-            rate = [12 * row["points"] / t for t in times]
-            low.append(value - min(rate))
-            high.append(max(rate) - value)
-        ax.bar(x, y, width=.215, color=color, label=codec)
-        ax.errorbar(x, y, yerr=[low, high], fmt="none", ecolor=INK, capsize=3, linewidth=1)
-        for pos, value, up in zip(x, y, high):
-            ax.annotate(f"{value:,.0f}" if gpu else f"{value:.2f}", (pos, value + up),
-                        xytext=(0, 7), textcoords="offset points", ha="center", weight="bold", fontsize=10)
-    ax.set_xticks(range(4), ["1e−2", "1e−3", "1e−4", "1e−5"])
-    ax.set_xlim(-.51, 3.51)
-    ax.set_ylim(0, 1700 if gpu else 20)
-    ax.set_yticks(range(0, 1601, 400) if gpu else range(0, 21, 5))
-    ax.yaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
-    ax.set_ylabel("Compression throughput (GB/s)")
-    ax.set_xlabel("Relative error target per coordinate")
-    save(fig, ax, "gpu" if gpu else "total")
-
-
-if __name__ == "__main__":
-    OUTPUT.mkdir(exist_ok=True)
-    distortion()
-    throughput(True)
-    throughput(False)
+def plot(rows, datasets, output):
+    by_key = {(r["dataset"], r["codec"], r["target"]): r for r in rows}
+    metrics = [
+        ("gpu_encode", "GPU compression"),
+        ("host_encode", "Host compression"),
+        ("host_decode", "Host decompression"),
+        ("kernel_encode", "Kernel compression"),
+        ("kernel_decode", "Kernel decompression"),
+    ]
+    quality, qa = panels(datasets, ["XYZ PSNR (dB)"], "Bitrate and reconstruction quality",
+                         "Open markers indicate a coordinate over its bound.")
+    rates, ra = panels(datasets, [label + " (GB/s)" for _, label in metrics],
+                       "Median throughput over five runs",
+                       "Open markers indicate a bound violation. Each row has its own scale.")
+    for col, ds in enumerate(datasets):
+        ax = qa[0, col]
+        ax.set_xlabel("Bits per XYZ point", labelpad=8)
+        ax.xaxis.set_major_locator(MaxNLocator(6))
+        for codec, color, marker in zip(CODECS, COLORS, MARKERS):
+            series = [by_key[ds, codec, t] for t in TARGETS]
+            bits = [r["bits_per_point"] for r in series]
+            draw_series(ax, series, bits, "psnr_db", color, marker)
+            for (key, _), panel in zip(metrics, ra[:, col]):
+                draw_series(panel, series, range(len(TARGETS)), key + "_GB_s", color, marker)
+        for panel in ra[:, col]:
+            panel.set_xticks(range(len(TARGETS)), [f"{t:.0e}".replace("e-0", "e-") for t in TARGETS])
+        ra[-1, col].set_xlabel("Relative target per axis", labelpad=8)
+    for (key, _), group in zip(metrics, ra):
+        # All dataset panels in a row share this scale.
+        group[0].set_ylim(0, 1.08 * max(row[key + "_GB_s"] for row in rows))
+    for fig, name in ((quality, "quality"), (rates, "throughput")):
+        fig.savefig(output / (name + ".png"), dpi=150, bbox_inches="tight", pad_inches=.2)
+        plt.close(fig)

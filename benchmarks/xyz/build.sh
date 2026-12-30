@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Run from the HPZ root. The external checkouts are read-only inputs.
 set -euo pipefail
-out=${XYZ_BUILD_DIR:-build/xyz}
+out=${XYZ_BUILD_DIR:-build/benchmark}
 arch=${CUDA_ARCH:-120}
-gpz=${GPZ_DIR:-../GPZ}
-xny=${XNYGZIP_DIR:-../XnYGZip}
+gpz=${GPZ_DIR:-research/GPZ}
+xny=${XNYGZIP_DIR:-research/XnYGZip}
 nvcc=${NVCC:-/usr/local/cuda-12.8/bin/nvcc}
-cmake -S . -B "$out" -DCMAKE_CUDA_COMPILER="$nvcc" -DCMAKE_BUILD_TYPE=Release \
+cmake -S . -B "$out" -DCMAKE_CUDA_COMPILER="$nvcc" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
     -DCMAKE_CUDA_ARCHITECTURES="$arch"
 cmake --build "$out" -j4 --target hpz
 
@@ -43,12 +43,7 @@ for unit in utils CudaTimer; do
         -c "$gpz/src/$unit.cu" -o "$out/$unit.o"
 done
 libs=(-lz)
-crc_lib=""
-if [[ -f "$out/hpz-crc-libs.txt" ]]; then
-    crc_lib=$(cat "$out/hpz-crc-libs.txt")
-elif grep -q HPZ_LIBDEFLATE_CRC32 "$out/CMakeFiles/hpz.dir/flags.make"; then
-    crc_lib=-ldeflate
-fi
+crc_lib=$(cat "$out/hpz-crc-libs.txt")
 if [[ -n "$crc_lib" ]]; then
     libs+=("$crc_lib")
 fi

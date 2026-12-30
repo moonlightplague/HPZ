@@ -10,7 +10,7 @@ import tempfile
 
 import numpy as np
 
-from hacc import FIELDS
+FIELDS = ("xx", "yy", "zz")
 
 
 def read_snapshot(config):
@@ -47,26 +47,24 @@ def read_snapshot(config):
     }
 
 
-def export_fields(partitions, output, metadata, fields=FIELDS):
+def export_fields(partitions, output, metadata):
     box_int = metadata["box_int"]
     scale = metadata["box_mpc_h"] / box_int
     max_rounding = [0.0, 0.0, 0.0]
     with ExitStack() as stack:
-        streams = [stack.enter_context((output / f"{field}.f32").open("wb")) for field in fields]
+        streams = [stack.enter_context((output / f"{field}.f32").open("wb")) for field in FIELDS]
         for path, count in partitions:
             if not count:
                 continue
             for axis, stream in enumerate(streams):
-                dtype = "<i4" if axis < 3 else "<f4"
-                values = np.memmap(path, mode="r", dtype=dtype, offset=axis * count * 4, shape=(count,))
+                values = np.memmap(path, mode="r", dtype="<i4", offset=axis * count * 4, shape=(count,))
                 for offset in range(0, count, 1 << 20):
                     block = values[offset:offset + (1 << 20)]
-                    if axis < 3:
-                        if int(block.min()) < 0 or int(block.max()) >= box_int:
-                            raise ValueError(f"Native positions are outside --box-int in {path}")
-                        converted = np.multiply(block, scale, dtype=np.float64)
-                        block = converted.astype("<f4")
-                        max_rounding[axis] = max(max_rounding[axis], float(np.max(np.abs(converted - block))))
+                    if int(block.min()) < 0 or int(block.max()) >= box_int:
+                        raise ValueError(f"Native positions are outside --box-int in {path}")
+                    converted = np.multiply(block, scale, dtype=np.float64)
+                    block = converted.astype("<f4")
+                    max_rounding[axis] = max(max_rounding[axis], float(np.max(np.abs(converted - block))))
                     if not np.all(np.isfinite(block)):
                         raise ValueError(f"Non-finite {FIELDS[axis]} values in {path}")
                     block.tofile(stream)
@@ -78,7 +76,6 @@ def main():
     parser.add_argument("config", type=Path, help="any cfg_<snapshot>.<rank> from the full snapshot")
     parser.add_argument("output", type=Path, help="new directory for raw HPZ fields")
     parser.add_argument("--box-int", type=int, required=True, help="periodic box length in native integer units")
-    parser.add_argument("--positions-only", action="store_true", help="export only xx, yy and zz")
     args = parser.parse_args()
     if not args.config.is_file() or not args.config.name.startswith("cfg_") or "." not in args.config.name:
         parser.error("Pass a native cfg_<snapshot>.<rank> file")
@@ -89,12 +86,11 @@ def main():
     stem, partitions, metadata = read_snapshot(args.config)
     metadata.update(snapshot=stem, nonempty_partitions=sum(count > 0 for _, count in partitions),
                     box_int=args.box_int)
-    fields = FIELDS[:3] if args.positions_only else FIELDS
-    metadata["fields"] = fields
+    metadata["fields"] = FIELDS
     with tempfile.TemporaryDirectory(prefix="hpz-hm-", dir=args.output.parent) as directory:
         staging = Path(directory) / "fields"
         staging.mkdir()
-        metadata["position_export_max_rounding_mpc_h"] = export_fields(partitions, staging, metadata, fields)
+        metadata["position_export_max_rounding_mpc_h"] = export_fields(partitions, staging, metadata)
         (staging / "snapshot.json").write_text(json.dumps(metadata, indent=2, allow_nan=False) + "\n")
         staging.rename(args.output)
 
