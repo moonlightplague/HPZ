@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Publish the 36 six-field measurements on full HACC, HM1 and EXAALT,
+  with compression ratios, PSNR, bound checks and host, GPU and active
+  kernel throughput. Verify the EXAALT rerun against the published data.
+
 - Add a six-field benchmark with row-preserving XnYGZip and GPZ adapters,
   a shared velocity coder and per-field quality checks. Share the runner,
   HM1 export, timing and reporting code with the XYZ suite.
