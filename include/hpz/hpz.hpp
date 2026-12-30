@@ -27,6 +27,8 @@ struct Options {
     int device = 0;
     int streams = 3;
     Entropy entropy = Entropy::Token;
+    // Experimental FAST XYZ, tile 4096. Requires a reader with tile-base support.
+    bool local_offsets = false;
 };
 
 struct Fields {

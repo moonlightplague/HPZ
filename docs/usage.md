@@ -28,6 +28,12 @@ FAST explicitly. The default tile size is 4096 particles, and `--tile 1024`,
 `--tile 2048` and `--tile 4096` select supported sizes. FAST decoding and
 `-v` verification use the stored tile order.
 
+To try local Morton coordinates, use `--pos-only --fast --tile 4096 --local-offsets`
+or set `Options::local_offsets = true` for FAST XYZ with 4096-row tiles.
+This experimental option changes row order and adds eight bytes per tile.
+The quantization grid and error bounds stay the same. Older readers reject
+chunks with local offsets. The default remains off.
+
 Use `--pos-only --tile 1024` or set `Options::positions_only = true` and
 `Options::tile = 1024` to enable the specialized XYZ encoder on regular grids.
 

@@ -11,6 +11,12 @@
 namespace hpz::detail {
 
 constexpr int superblock = 1024;
+constexpr uint32_t local_tile_size = 4096;
+constexpr uint32_t local_tile_slots = local_tile_size / superblock;
+constexpr uint32_t local_tile_count(uint32_t n) {
+    return (n + local_tile_size - 1) / local_tile_size;
+}
+
 constexpr int warp_size = 32;
 constexpr int codes_per_superblock = superblock / warp_size;
 constexpr uint32_t max_chunk = 1u << 28;
@@ -104,6 +110,8 @@ struct Chunk {
     uint32_t tile{};
     Scheme scheme = Scheme::Position;
     bool sliced_velocities{};
+    bool local_offsets{};
+    std::vector<uint64_t> tile_bases;
     PositionParams position;
     VelocityParams velocity;
     Stream cells, counts;

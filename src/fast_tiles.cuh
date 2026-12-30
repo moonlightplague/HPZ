@@ -28,6 +28,7 @@ struct TileSlots {
     uint32_t *cells, *counts;
     uint32_t cell_stride, count_stride;
     TileLayout *layouts;
+    uint64_t *bases;
 };
 
 template<class Key, int Tile, int Threads>
@@ -355,6 +356,104 @@ __global__ void compact_tiles(TileSlots input, const TileLayout *offsets, Packed
         output.counts.words[from.count_words + i] = input.counts[uint64_t(slot) * input.count_stride + i];
 }
 
+constexpr int local_threads = 512;
+constexpr int local_items = local_tile_size / local_threads;
+using LocalReduce = cub::BlockReduce<OrderedRange, local_threads>;
+
+union LocalScratch {
+    LocalReduce::TempStorage reduce;
+    TileRuns<uint32_t, local_tile_size, false, local_threads> narrow;
+    TileRuns<uint64_t, local_tile_size, false, local_threads> wide;
+};
+
+template<class Key>
+__device__ void encode_local_runs(TileRuns<Key, local_tile_size, false, local_threads> &tile,
+                                   uint32_t (&q)[local_items][3], uint32_t valid,
+                                   int bits, TileSlots output) {
+    Key keys[local_items];
+    const uint32_t first = warp_striped_first<local_items>();
+#pragma unroll
+    for (int j = 0; j < local_items; ++j) {
+        if constexpr (sizeof(Key) == 4)
+            keys[j] = morton32(q[j][0], q[j][1], q[j][2]);
+        else
+            keys[j] = morton(q[j][0], q[j][1], q[j][2]);
+        if (first + j * warp_size >= valid)
+            keys[j] = ~Key(0);
+    }
+    rank_tile(tile, keys, bits);
+    const uint32_t runs = tile_run_starts(tile, valid, 0);
+    for (uint32_t start = 0; start < valid; start += superblock) {
+        const uint32_t slot = (blockIdx.x * local_tile_size + start) / superblock;
+        if (start < runs)
+            encode_tile_block(tile, start, min(uint32_t(superblock), runs - start), slot, output, 0);
+        else if (!threadIdx.x)
+            output.layouts[slot] = {};
+    }
+}
+
+__global__ void __launch_bounds__(local_threads)
+encode_local_xyz(Channels<const float> input, uint32_t n, Extent grid, PositionParams pos,
+                 TileSlots output, uint32_t *status) {
+    extern __shared__ __align__(16) unsigned char bytes[];
+    auto &scratch = *reinterpret_cast<LocalScratch *>(bytes);
+    __shared__ OrderedRange bounds[3];
+    const uint32_t begin = blockIdx.x * local_tile_size;
+    const uint32_t valid = min(local_tile_size, n - begin);
+    const uint32_t first = warp_striped_first<local_items>();
+    uint32_t q[local_items][3]{};
+    uint32_t errors = 0;
+#pragma unroll
+    for (int a = 0; a < 3; ++a) {
+        OrderedRange span;
+#pragma unroll
+        for (int j = 0; j < local_items; ++j) {
+            const uint32_t i = first + j * warp_size;
+            if (i < valid) {
+                const float v = input.data[a][begin + i];
+                if (!(v >= pos.lo[a] && v <= grid.hi[a])) {
+                    errors |= invalid_input;
+                    continue;
+                }
+                bool ok = true;
+                const uint32_t c = quantize_position(v, pos, a, ok);
+                if (!ok)
+                    errors |= needs_exceptions;
+                q[j][a] = c;
+                span = MergeRanges{}(span, {c, c});
+            }
+        }
+        const auto range = LocalReduce(scratch.reduce).Reduce(span, MergeRanges{});
+        if (!threadIdx.x)
+            bounds[a] = range;
+        __syncthreads();
+    }
+    if (__syncthreads_or(errors)) {
+        if (errors)
+            atomicOr(status, errors);
+        // The device writer scans slot layouts before checking the retry flag.
+        if (threadIdx.x * superblock < valid)
+            output.layouts[blockIdx.x * local_tile_slots + threadIdx.x] = {};
+        return;
+    }
+    if (!threadIdx.x)
+        output.bases[blockIdx.x] = morton(bounds[0].lo, bounds[1].lo, bounds[2].lo);
+#pragma unroll
+    for (int j = 0; j < local_items; ++j)
+#pragma unroll
+        for (int a = 0; a < 3; ++a)
+            q[j][a] -= bounds[a].lo;
+    // The componentwise maximum bounds every translated key, even when
+    // no single particle attains all three maxima.
+    const uint64_t last = morton(bounds[0].hi - bounds[0].lo, bounds[1].hi - bounds[1].lo,
+                                 bounds[2].hi - bounds[2].lo);
+    const int bits = 64 - __clzll(last | 1);
+    if (bits <= 32)
+        encode_local_runs(scratch.narrow, q, valid, bits, output);
+    else
+        encode_local_runs(scratch.wide, q, valid, bits, output);
+}
+
 constexpr int xyz_threads = 256;
 constexpr int xyz_items = superblock / xyz_threads;
 template<class Key>
@@ -441,6 +540,17 @@ void run_tiles(Channels<const float> input, const Chunk &chunk, Extent grid, Til
 template<class Key, bool TrackRows, bool HasVelocity>
 void launch_tiles(Channels<const float> input, const Chunk &chunk, Extent grid, TileSlots output,
                   Key *keys, uint32_t *rows, uint8_t *masks, uint32_t *status, VelocityPlans plan) {
+    if constexpr (!TrackRows && !HasVelocity) {
+        if (chunk.local_offsets) {
+            constexpr int shared = sizeof(LocalScratch);
+            if constexpr (shared > 48 * 1024)
+                cuda_check(cudaFuncSetAttribute(encode_local_xyz, cudaFuncAttributeMaxDynamicSharedMemorySize, shared));
+            encode_local_xyz<<<local_tile_count(chunk.n), local_threads, shared, cuda_stream()>>>(
+                input, chunk.n, grid, chunk.position, output, status);
+            cuda_check(cudaGetLastError());
+            return;
+        }
+    }
     switch (chunk.tile) {
         case 1024:
             return run_tiles<Key, 1024, TrackRows, HasVelocity>(input, chunk, grid, output, keys, rows, masks, status, plan);
@@ -473,11 +583,12 @@ public:
         : slots_(superblocks(chunk.n)), cell_stride_(chunk.position.bits * codes_per_superblock),
           count_stride_(__builtin_ctz(chunk.tile) * codes_per_superblock),
           cell_codes_(size_t(slots_) * codes_per_superblock), count_codes_(size_t(slots_) * codes_per_superblock),
-          cells_(size_t(slots_) * cell_stride_), counts_(size_t(slots_) * count_stride_), layouts_(slots_) {}
+          cells_(size_t(slots_) * cell_stride_), counts_(size_t(slots_) * count_stride_), layouts_(slots_),
+          bases_(chunk.local_offsets ? local_tile_count(chunk.n) : 0) {}
 
     TileSlots view() const {
         return {cell_codes_.get(), count_codes_.get(), cells_.get(), counts_.get(),
-                cell_stride_, count_stride_, layouts_.get()};
+                cell_stride_, count_stride_, layouts_.get(), bases_.get()};
     }
 
     void compact(Chunk &chunk) const {
@@ -496,6 +607,10 @@ public:
         compact_tiles<<<slots_, 128, 0, cuda_stream()>>>(view(), offsets.get(), output);
         cuda_check(cudaGetLastError());
 
+        if (chunk.local_offsets) {
+            chunk.tile_bases.resize(local_tile_count(chunk.n));
+            bases_.download(chunk.tile_bases.data(), chunk.tile_bases.size());
+        }
         chunk.runs = total.runs;
         std::vector<TileBlock> metadata(total.blocks);
         blocks.download(metadata.data(), total.blocks);
@@ -512,6 +627,7 @@ private:
     DeviceBuffer<uint8_t> cell_codes_, count_codes_;
     DeviceBuffer<uint32_t> cells_, counts_;
     DeviceBuffer<TileLayout> layouts_;
+    DeviceBuffer<uint64_t> bases_;
 };
 
 } // namespace hpz::detail

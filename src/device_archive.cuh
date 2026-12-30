@@ -52,7 +52,7 @@ __device__ void pack_tile_stream(uint8_t *dst, const uint8_t *codes, const uint3
 }
 
 struct Payload {
-    uint8_t *cells, *counts, *totals, *runs;
+    uint8_t *cells, *counts, *totals, *runs, *bases;
     TileLayout base, size;
 };
 
@@ -75,6 +75,10 @@ __global__ void pack_archive(TileSlots input, const TileLayout *offsets, const P
     if (!threadIdx.x) {
         store_unaligned(p.totals + block * 4, to.particles - from.particles);
         store_unaligned(p.runs + block * 2, uint16_t(to.runs - from.runs));
+        // The first slot of each tile is always nonempty.
+        if (p.bases && slot % local_tile_slots == 0)
+            store_unaligned(p.bases + (slot % stride) / local_tile_slots * sizeof(uint64_t),
+                            input.bases[slot / local_tile_slots]);
     }
 }
 
@@ -111,13 +115,15 @@ struct DeviceCompressor::Workspace {
         Chunk all;
         all.n = uint32_t(fields.n);
         all.tile = options.tile;
+        all.local_offsets = options.local_offsets;
         all.position = make_position_params(grid, field_bounds(grid, 0, options.eb_mode, options.eps_pos));
         const uint32_t slots = superblocks(all.n);
         const uint32_t stride = options.chunk / superblock;
         const uint32_t chunks = (slots + stride - 1) / stride;
         // Reserve one fixed-stride slot per superblock. A single global
         // prefix scan gives both tile offsets and per-chunk totals.
-        if (rows < all.n || bits < all.position.bits || tile < all.tile) {
+        if (rows < all.n || bits < all.position.bits || tile < all.tile ||
+            (all.local_offsets && !tiles->view().bases)) {
             tiles.reset();
             rows = 0;
             tiles = std::make_unique<PositionSlots>(all);
@@ -204,6 +210,7 @@ struct DeviceCompressor::Workspace {
             p.counts = p.cells + tables + 4ull * p.size.cell_words;
             p.totals = p.counts + tables + 4ull * p.size.count_words;
             p.runs = p.totals + 4 * p.size.blocks;
+            p.bases = chunk.local_offsets ? p.runs + 2 * p.size.blocks : nullptr;
         }
         upload(device_layout, layout.data(), chunks * sizeof(Payload));
         upload(device_checks, checks.data(), chunks * sizeof(CrcRegion));

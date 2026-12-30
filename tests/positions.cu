@@ -519,6 +519,49 @@ void staged_host_input() {
           "Fixed-domain host and device archives differ");
 }
 
+void local_tile_offsets() {
+    // A narrow translated tile, a wide tile, then a constant partial tile.
+    constexpr uint32_t n = 2 * 4096 + 33;
+    std::vector<float> x(n), y(n), z(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        const float scale = i < 4096 ? 1 : i < 8192 ? 100 : 0;
+        x[i] = 7000 + scale * (i % 59);
+        y[i] = 500 + scale * (i % 61);
+        z[i] = 1000 + scale * (i % 13);
+    }
+    hpz::Fields input{x.data(), y.data(), z.data(), nullptr, nullptr, nullptr, n};
+    auto options = position_options();
+    options.mode = hpz::Mode::Fast;
+    options.eb_mode = hpz::EbMode::Abs;
+    options.eps_pos = 0.125;
+    options.domain = std::array<double, 6>{0, 15000, 0, 15000, 0, 15000};
+    auto decode = [&](const std::vector<uint8_t> &file) {
+        std::vector<float> a(n), b(n), c(n);
+        float *out[6]{a.data(), b.data(), c.data()};
+        hpz::decompress_verified(file.data(), file.size(), input, out);
+        std::vector<std::array<float, 3>> points(n);
+        for (uint32_t i = 0; i < n; ++i)
+            points[i] = {a[i], b[i], c[i]};
+        std::sort(points.begin(), points.end());
+        return points;
+    };
+    const auto reference = decode(hpz::compress(input, options));
+    options.local_offsets = true;
+    const auto file = hpz::compress(input, options);
+    const auto dir = read_directory(file.data(), file.size());
+    const auto chunk = read_chunk(file.data(), dir.chunks.front(), true);
+    check(chunk.tile_bases.size() == 3 && chunk.tile_bases.back() != 0, "Missing local bases");
+    check(decode(file) == reference, "Tile translation changed reconstructed positions");
+
+    options.eps_pos = 0;
+    const auto exact = hpz::compress(input, options);
+    options.local_offsets = false;
+    check(exact == hpz::compress(input, options), "Exception retry must restore global order");
+    options.local_offsets = true;
+    options.tile = 1024;
+    rejects([&] { hpz::compress(input, options); });
+}
+
 void fast_positions() {
     constexpr uint32_t n = 8193;
     std::vector<float> x(n), y(n), z(n);
@@ -629,6 +672,12 @@ void device_archives() {
             compare();
         }
     }
+    options.local_offsets = true;
+    compare();
+    options.eps_pos = 1e-5;
+    compare();
+    options.local_offsets = false;
+    compare();
     options.tile = 1024;
     for (size_t count : {0, 1, 31, 32, 1024, 1025, 8193}) {
         fields.n = count;
@@ -772,6 +821,7 @@ int main(int argc, char **argv) {
         lossless_exceptions();
         lossless_exceptions(hpz::Mode::Fast);
         fast_positions();
+        local_tile_offsets();
         fast_xyz_ranges();
         device_archives();
         fast_joint_tiles();

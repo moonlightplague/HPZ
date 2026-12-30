@@ -92,6 +92,14 @@ little-endian `u32` code-byte count. Each tile starts a position run superblock,
 and an additional `u16` run count per superblock follows the particle totals.
 Velocity slices use the same layout as HIGH.
 
+Chunk flag bit 2 at byte offset 19 selects local integer offsets for FAST
+XYZ tiles of 4096 particles. After the run counts, each tile stores one
+little-endian `u64` Morton code of the minimum global cell on each axis.
+The encoder subtracts those three minima before interleaving the coordinates
+and sorts using the tile's significant bits. The decoder adds the minima
+back after deinterleaving and before float reconstruction. A chunk that
+needs exact exceptions uses the original global ordering and clears bit 2.
+
 ### Token streams
 
 In v1, chunk flag bit 1 at byte offset 19 enables a token stream mask at byte

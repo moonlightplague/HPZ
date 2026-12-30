@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add opt-in local integer offsets and per-tile 32/64-bit Morton sorting for
+  FAST XYZ with 4096 particles per tile. Support both archive writers, decoding
+  and order-aware verification. Readers without chunk flag bit 2 reject the
+  new layout. Existing encoder defaults are unchanged.
+
 - Refresh the 36 device measurements, plot and report with the XYZ range
   scan excluded. Preserve a link to the previous timing definition.
 

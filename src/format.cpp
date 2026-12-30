@@ -37,6 +37,7 @@ constexpr uint16_t positions_flag = 1;
 constexpr uint16_t domain_flag = 2;
 constexpr uint8_t sliced_velocity_flag = 1;
 constexpr uint8_t token_stream_flag = 2;
+constexpr uint8_t local_offsets_flag = 4;
 constexpr uint8_t token_cell = 1u << 0;
 constexpr uint8_t token_count = 1u << 1;
 constexpr uint8_t token_gap = 1u << 5;
@@ -260,7 +261,7 @@ constexpr size_t preparation_threshold = 4u << 20;
 
 size_t payload_size(const Chunk &chunk) {
     size_t bytes = stream_bytes(chunk.cells) + stream_bytes(chunk.counts) + stream_bytes(chunk.gaps) +
-                   chunk.totals.size() * 4 + chunk.tile_runs.size() * 2 + chunk.exceptions.size() * 9;
+                   chunk.totals.size() * 4 + chunk.tile_runs.size() * 2 + chunk.tile_bases.size() * 8 + chunk.exceptions.size() * 9;
     for (const Stream &stream : chunk.residuals)
         bytes += stream_bytes(stream);
     return bytes;
@@ -521,7 +522,8 @@ static void write_chunk_header(ArchiveWriter &writer, const Chunk &chunk) {
     put<uint8_t>(writer, chunk.tile ? 1 : 0);
     const uint8_t tokens = (chunk.cells.token ? token_cell : 0) | (chunk.counts.token ? token_count : 0) |
                            (chunk.gaps.token ? token_gap : 0);
-    put<uint8_t>(writer, (chunk.sliced_velocities ? sliced_velocity_flag : 0) | (tokens ? token_stream_flag : 0));
+    put<uint8_t>(writer, (chunk.sliced_velocities ? sliced_velocity_flag : 0) | (tokens ? token_stream_flag : 0) |
+                         (chunk.local_offsets ? local_offsets_flag : 0));
     put(writer, chunk.tile);
 
     for (float lo : position.lo)
@@ -563,6 +565,8 @@ std::vector<uint8_t> device_chunk_header(const Chunk &chunk, std::vector<uint8_t
     ArchiveWriter writer(header);
     write_chunk_header(writer, chunk);
     length = header.size() + stream_bytes(chunk.cells) + stream_bytes(chunk.counts) + 6 * chunk.cells.size_count();
+    if (chunk.local_offsets)
+        length += sizeof(uint64_t) * local_tile_count(chunk.n);
     const size_t offset = file_header_size + size_t(index) * entry_size;
     ArchiveWriter entry(directory, offset);
     put(entry, static_cast<uint64_t>(start));
@@ -616,6 +620,7 @@ void append_chunk(std::vector<uint8_t> &file, uint32_t index, uint32_t chunks, c
         write_stream(writer, chunk.gaps);
     write_words(writer, chunk.totals);
     write_words(writer, chunk.tile_runs);
+    write_words(writer, chunk.tile_bases);
     for (const Exception &exception : chunk.exceptions) {
         put(writer, exception.row);
         put(writer, exception.field);
@@ -722,12 +727,15 @@ Chunk read_chunk(const uint8_t *buf, const ChunkEntry &entry, bool positions_onl
          multiset != (velocity.shift == 0)))
         invalid("velocity key layout");
     const uint8_t chunk_flags = reader.get<uint8_t>();
-    if ((chunk_flags & ~(sliced_velocity_flag | token_stream_flag)) ||
+    if ((chunk_flags & ~(sliced_velocity_flag | token_stream_flag | local_offsets_flag)) ||
         ((chunk_flags & sliced_velocity_flag) && !multiset))
         invalid("chunk layout flags");
     chunk.sliced_velocities = chunk_flags & sliced_velocity_flag;
     chunk.tile = reader.get<uint32_t>();
     const bool fast = mode == 1;
+    chunk.local_offsets = chunk_flags & local_offsets_flag;
+    if (chunk.local_offsets && (!positions_only || chunk.tile != local_tile_size))
+        invalid("tile offset layout");
     if (fast ? !supported_tile(chunk.tile) : chunk.tile != 0)
         invalid("tile size or mode");
 
@@ -828,6 +836,12 @@ Chunk read_chunk(const uint8_t *buf, const ChunkEntry &entry, bool positions_onl
         }
         if (runs != chunk.runs || codes != cell_stream.codes || codes != count_stream.codes)
             invalid("tile stream totals");
+    }
+    if (chunk.local_offsets) {
+        chunk.tile_bases = read_words<uint64_t>(reader, tiles);
+        for (uint64_t key : chunk.tile_bases)
+            if (key >> position.bits)
+                invalid("tile base exceeds grid width");
     }
     if (total != chunk.n || reader.remaining() != size_t(exceptions) * 9)
         invalid("chunk length or particle count");

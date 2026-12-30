@@ -131,10 +131,11 @@ Chunk make_chunk(uint32_t n, PositionParams position, VelocityParams velocity) {
 
 template<class Key>
 Chunk encode_fast_chunk(Channels<const float> input, uint32_t n, Extent grid, PositionParams position,
-                        VelocityParams velocity, uint32_t tile, Entropy entropy,
+                        VelocityParams velocity, uint32_t tile, Entropy entropy, bool local_offsets,
                         OutputPreparation *preparation = nullptr) {
     Chunk chunk = make_chunk(n, position, velocity);
     chunk.tile = tile;
+    chunk.local_offsets = local_offsets;
     DeviceBuffer<Key> keys(chunk.scheme == Scheme::Multiset ? n : 0);
     // An empty plan lets encode_velocity_slices plan directly from the sorted keys.
     const bool separate = TileSort<Key, 4096, false, true>::separate_plan && tile == 4096;
@@ -151,6 +152,7 @@ Chunk encode_fast_chunk(Channels<const float> input, uint32_t n, Extent grid, Po
         if (chunk.scheme != Scheme::Lorenzo)
             status = encode_tile_slots<Key, false>(input, chunk, grid, slots.view(), keys.get(), nullptr, nullptr, plan);
         if (chunk.scheme == Scheme::Lorenzo || (status & needs_exceptions)) {
+            chunk.local_offsets = false; // Retry in global order with exact exceptions.
             rows.emplace(n);
             masks.emplace(n);
             status = encode_tile_slots<Key, true>(input, chunk, grid, slots.view(), keys.get(),
@@ -233,6 +235,7 @@ constexpr int position_decode_items = superblock / position_decode_threads;
 __global__ void __launch_bounds__(position_decode_threads, 3)
 decode_positions(StreamView cells, StreamView counts, const uint64_t *particle_offsets,
                  uint32_t runs, const uint16_t *tile_runs, const uint32_t *tile_codes,
+                 const uint64_t *tile_bases,
                  PositionParams params, Axes<float> xyz, uint32_t *run_starts,
                  uint32_t *error, const uint64_t *token_cells, const uint32_t *token_counts) {
     __shared__ GolombDecode<position_decode_threads> shared;
@@ -246,6 +249,13 @@ decode_positions(StreamView cells, StreamView counts, const uint64_t *particle_o
     const uint32_t valid_runs = tile_runs ? tile_runs[sb] : min(uint32_t(superblock), runs - sb * superblock);
     const uint32_t encoded_runs = tile_runs ? valid_runs : superblock;
     const uint64_t base = particle_offsets[sb];
+    uint32_t origin[3]{};
+    if (tile_bases) {
+        const uint64_t key = tile_bases[base / local_tile_size];
+#pragma unroll
+        for (int axis = 0; axis < 3; ++axis)
+            origin[axis] = compact_bits(key >> axis);
+    }
     const uint32_t expected = particle_offsets[sb + 1] - base;
     const uint64_t mask = (1ull << params.bits) - 1;
     const uint32_t code_offset = tile_codes ? tile_codes[sb] : sb * codes_per_superblock;
@@ -286,7 +296,7 @@ decode_positions(StreamView cells, StreamView counts, const uint64_t *particle_o
         if (begin + j < valid_runs) {
             const uint64_t cell_key = key[j] & mask;
             for (int axis = 0; axis < 3; ++axis) {
-                const uint32_t cell = compact_bits(cell_key >> axis);
+                const uint32_t cell = compact_bits(cell_key >> axis) + origin[axis];
                 const float value = reconstruct_position(cell, params, axis);
                 invalid_cell |= cell > params.cmax[axis] || !isfinite(value);
                 values[axis][begin + j] = value;
@@ -420,9 +430,20 @@ void sort_tile_pairs(cub::DoubleBuffer<Key> &keys, cub::DoubleBuffer<uint32_t> &
     });
 }
 
+// Verification sorts the original rows in the same translated Morton order.
+template<class Key>
+__global__ void localize_keys(Key *keys, uint32_t n, const uint64_t *bases) {
+    for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x) {
+        const uint64_t key = keys[i], base = bases[i / local_tile_size];
+        keys[i] = morton(compact_bits(key) - compact_bits(base),
+                         compact_bits(key >> 1) - compact_bits(base >> 1),
+                         compact_bits(key >> 2) - compact_bits(base >> 2));
+    }
+}
+
 template<class Key>
 void verify_chunk(const Chunk &chunk, Channels<const float> original, Channels<float> output,
-                  std::array<FieldErrors, 6> *report) {
+                  const uint64_t *bases, std::array<FieldErrors, 6> *report) {
     PositionParams position = chunk.position;
     VelocityParams velocity = chunk.velocity;
     Extent extent;
@@ -436,6 +457,10 @@ void verify_chunk(const Chunk &chunk, Channels<const float> original, Channels<f
     DeviceBuffer<Key> keys_a(chunk.n), keys_b(chunk.n);
     DeviceBuffer<uint32_t> rows_a(chunk.n), rows_b(chunk.n), first_bad(1);
     make_keys(original, chunk.n, extent, position, velocity, keys_a.get(), nullptr);
+    if (bases) {
+        localize_keys<<<grid_size(chunk.n), threads, 0, cuda_stream()>>>(keys_a.get(), chunk.n, bases);
+        cuda_check(cudaGetLastError());
+    }
     cub::DoubleBuffer<Key> keys(keys_a.get(), keys_b.get());
     cub::DoubleBuffer<uint32_t> rows(rows_a.get(), rows_b.get());
     if (chunk.tile)
@@ -482,6 +507,9 @@ void decode_chunk(const Chunk &chunk, Channels<float> output, bool on_device,
     const auto particle_offsets = offsets(chunk.totals);
     DeviceBuffer<uint64_t> particle_starts(particle_offsets.size());
     particle_starts.upload(particle_offsets.data(), particle_offsets.size());
+    DeviceBuffer<uint64_t> bases(chunk.tile_bases.size());
+    if (chunk.local_offsets)
+        bases.upload(chunk.tile_bases.data(), chunk.tile_bases.size());
     DeviceBuffer<float> device_output(on_device ? 0 : size_t(chunk.n) * channels);
     Channels<float> decoded = output;
     const size_t axis_bytes = size_t(chunk.n) * sizeof(float);
@@ -520,7 +548,7 @@ void decode_chunk(const Chunk &chunk, Channels<float> output, bool on_device,
         }
         decode_positions<<<chunk.totals.size(), position_decode_threads, 0, cuda_stream()>>>(
             cells ? cells->view() : StreamView{}, counts ? counts->view() : StreamView{},
-            particle_starts.get(), chunk.runs, run_counts.get(), code_starts.get(), chunk.position,
+            particle_starts.get(), chunk.runs, run_counts.get(), code_starts.get(), bases.get(), chunk.position,
             decoded.group(0), flags.get(), error.get(), token_cells.get(), token_counts.get());
         cuda_check(cudaGetLastError());
         check_decode_error(error, "Invalid HPZ file: malformed position stream");
@@ -552,9 +580,9 @@ void decode_chunk(const Chunk &chunk, Channels<float> output, bool on_device,
 
     if (original) {
         if (chunk.position.bits + chunk.velocity.key_bits <= 32)
-            verify_chunk<uint32_t>(chunk, *original, decoded, report);
+            verify_chunk<uint32_t>(chunk, *original, decoded, bases.get(), report);
         else
-            verify_chunk<uint64_t>(chunk, *original, decoded, report);
+            verify_chunk<uint64_t>(chunk, *original, decoded, bases.get(), report);
     }
 
     if (!on_device) {
@@ -591,7 +619,7 @@ void validate_stream_count(int streams) {
 void measure_storage(const Chunk &chunk, VerificationStats &stats) {
     stats.position_bytes = stream_bytes(chunk.cells) + stream_bytes(chunk.counts) +
                            chunk.totals.size() * sizeof(uint32_t) +
-                           chunk.tile_runs.size() * sizeof(uint16_t);
+                           chunk.tile_runs.size() * sizeof(uint16_t) + chunk.tile_bases.size() * sizeof(uint64_t);
     stats.velocity_bytes = stream_bytes(chunk.gaps);
     for (const Stream &stream : chunk.residuals)
         stats.velocity_bytes += stream_bytes(stream);
@@ -788,8 +816,10 @@ std::vector<uint8_t> compress_input(const Fields &fields, const Options &options
                 preparation->begin(static_cast<uint32_t>(i));
             if (options.mode == Mode::Fast) {
                 return position.bits + velocity.key_bits <= 32 ?
-                    encode_fast_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.tile, options.entropy, preparation) :
-                    encode_fast_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.tile, options.entropy, preparation);
+                    encode_fast_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.tile,
+                                                options.entropy, options.local_offsets, preparation) :
+                    encode_fast_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.tile,
+                                                options.entropy, options.local_offsets, preparation);
             }
             return position.bits + velocity.key_bits <= 32 ?
                 encode_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.entropy, preparation) :
@@ -860,6 +890,8 @@ static void validate_compression(const Fields &fields, const Options &options, d
         throw std::invalid_argument("Unknown compression mode");
     if (options.entropy != Entropy::Golomb && options.entropy != Entropy::Token)
         throw std::invalid_argument("Unknown entropy mode");
+    if (options.local_offsets && (!options.positions_only || options.mode != Mode::Fast || options.tile != local_tile_size))
+        throw std::invalid_argument("Local offsets require FAST positions only with 4096-row tiles");
     if (options.mode == Mode::Fast && !supported_tile(options.tile))
         throw std::invalid_argument("FAST tile size must be 1024, 2048, or 4096");
     if (options.eb_mode != EbMode::Abs && options.eb_mode != EbMode::Rel && options.eb_mode != EbMode::RelMin)
