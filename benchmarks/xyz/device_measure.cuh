@@ -131,7 +131,8 @@ void run_device(const std::string &codec, const Columns &input, Columns &scaled,
     const bool hp = codec == "HPZ-FAST", gp = codec == "GPZ";
     hpz::Options options;
     options.positions_only = true;
-    options.tile = 1024;
+    options.local_offsets = std::getenv("XYZ_LOCAL_OFFSETS") != nullptr;
+    options.tile = options.local_offsets || std::getenv("XYZ_TILE_4096") ? 4096 : 1024;
     options.eps_pos = target;
     options.entropy = hpz::Entropy::Golomb;
     DeviceBuffer<float> storage(3 * n + 64);

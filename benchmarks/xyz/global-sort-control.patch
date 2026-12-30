@@ -1,0 +1,52 @@
+--- a/src/fast_tiles.cuh
++++ b/src/fast_tiles.cuh
+@@ -397,7 +397,6 @@
+                  TileSlots output, uint32_t *status) {
+     extern __shared__ __align__(16) unsigned char bytes[];
+     auto &scratch = *reinterpret_cast<LocalScratch *>(bytes);
+-    __shared__ OrderedRange bounds[3];
+     const uint32_t begin = blockIdx.x * local_tile_size;
+     const uint32_t valid = min(local_tile_size, n - begin);
+     const uint32_t first = warp_striped_first<local_items>();
+@@ -405,7 +404,6 @@
+     uint32_t errors = 0;
+ #pragma unroll
+     for (int a = 0; a < 3; ++a) {
+-        OrderedRange span;
+ #pragma unroll
+         for (int j = 0; j < local_items; ++j) {
+             const uint32_t i = first + j * warp_size;
+@@ -420,13 +418,8 @@
+                 if (!ok)
+                     errors |= needs_exceptions;
+                 q[j][a] = c;
+-                span = MergeRanges{}(span, {c, c});
+             }
+         }
+-        const auto range = LocalReduce(scratch.reduce).Reduce(span, MergeRanges{});
+-        if (!threadIdx.x)
+-            bounds[a] = range;
+-        __syncthreads();
+     }
+     if (__syncthreads_or(errors)) {
+         if (errors)
+@@ -437,17 +430,8 @@
+         return;
+     }
+     if (!threadIdx.x)
+-        output.bases[blockIdx.x] = morton(bounds[0].lo, bounds[1].lo, bounds[2].lo);
+-#pragma unroll
+-    for (int j = 0; j < local_items; ++j)
+-#pragma unroll
+-        for (int a = 0; a < 3; ++a)
+-            q[j][a] -= bounds[a].lo;
+-    // The componentwise maximum bounds every translated key, even when
+-    // no single particle attains all three maxima.
+-    const uint64_t last = morton(bounds[0].hi - bounds[0].lo, bounds[1].hi - bounds[1].lo,
+-                                 bounds[2].hi - bounds[2].lo);
+-    const int bits = 64 - __clzll(last | 1);
++        output.bases[blockIdx.x] = 0;
++    const int bits = pos.bits;
+     if (bits <= 32)
+         encode_local_runs(scratch.narrow, q, valid, bits, output);
+     else

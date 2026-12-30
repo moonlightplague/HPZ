@@ -6,6 +6,7 @@
 #include "check.cuh"  // Generated from the upstream XnYGZip verifier by build.sh.
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -196,11 +197,12 @@ void run(const std::string &codec, const Columns &input, Columns &scaled, const 
     options.mode = fast ? hpz::Mode::Fast : hpz::Mode::High;
     options.entropy = fast ? hpz::Entropy::Golomb : hpz::Entropy::Token;
     if (fast) {
-        options.tile = 1024;
+        options.local_offsets = std::getenv("XYZ_LOCAL_OFFSETS") != nullptr;
+        options.tile = options.local_offsets || std::getenv("XYZ_TILE_4096") ? 4096 : 1024;
     }
     options.eps_pos = target;
     const hpz::Fields fields{input[0].data(), input[1].data(), input[2].data(), nullptr, nullptr, nullptr, n};
-    std::vector<double> wall;
+    std::vector<double> wall, decode;
     uint64_t bytes = 0;
     Errors errors;
     float eps = 0;
@@ -255,6 +257,15 @@ void run(const std::string &codec, const Columns &input, Columns &scaled, const 
         if (hp) {
             std::vector<float> output(3 * n);
             float *out[6]{output.data(), output.data() + n, output.data() + 2*n};
+            if (fast && options.tile == 4096) {
+                for (int k = -1; k < 5; ++k) {
+                    const auto t = std::chrono::steady_clock::now();
+                    hpz::decompress(file.data(), bytes, out, false, options.streams);
+                    if (k >= 0)
+                        decode.push_back(std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - t).count());
+                }
+            }
             const auto stats = hpz::decompress_with_stats(file.data(), bytes, fields, out, options.streams);
             for (int a = 0; a < 3; ++a) {
                 errors.sse[a] = stats.fields[a].squared_error_sum;
@@ -276,6 +287,9 @@ void run(const std::string &codec, const Columns &input, Columns &scaled, const 
     if (gp) std::cout << ",\"segment\":" << segment;
     if (!profile) {
         std::cout << ",\"wall_ms\":"; print_array(wall);
+        if (!decode.empty()) {
+            std::cout << ",\"decode_ms\":"; print_array(decode);
+        }
         std::cout << ",\"ranges\":"; print_array(ranges);
         std::cout << ",\"sse\":"; print_array(errors.sse);
         std::cout << ",\"max_error\":"; print_array(errors.maximum);

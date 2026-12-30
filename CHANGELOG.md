@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Benchmark local offsets on HACC, HM1 and EXAALT. Include 4096-row HPZ
+  comparisons, external baselines and a separate sorter control. Exclude
+  contested HM1 local timings from the performance comparison.
+
 - Add opt-in local integer offsets and per-tile 32/64-bit Morton sorting for
   FAST XYZ with 4096 particles per tile. Support both archive writers, decoding
   and order-aware verification. Readers without chunk flag bit 2 reject the
