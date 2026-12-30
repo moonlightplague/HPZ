@@ -1,4 +1,4 @@
-"""Join host, CUDA trace and device samples and calculate the XYZ metrics."""
+"""Join host, CUDA trace and device samples and calculate particle compression metrics."""
 
 import csv
 import json
@@ -88,27 +88,36 @@ def validate(values, count, positive=True):
         raise ValueError(f"Invalid measurement: {values}")
 
 
-def summarize(r):
+def summarize(r, fields):
     n, spans = r["points"], r["ranges"]
-    raw = 12 * n
+    raw = 4 * fields * n
     h, d, k = r["host"], r["device"], r["kernels"]
     if n != DATASETS[r["dataset"]] or d["range_scan_timed"] is not False:
         raise ValueError("Unexpected point count or GPU timing boundary")
-    validate(spans, 3)
+    validate(spans, fields)
     row = {key: r[key] for key in ("dataset", "target", "codec", "points")}
     for key in ("bytes", "max_error", "sse"):
         if h[key] != d[key]:
             raise ValueError(f"Host and device {key} differ for {row}")
     validate([h["bytes"]], 1)
-    validate(h["max_error"], 3, False)
-    validate(h["sse"], 3, False)
-    over = [axis for axis, error, span in zip("xyz", h["max_error"], spans)
+    validate(h["max_error"], fields, False)
+    validate(h["sse"], fields, False)
+    axes = ("x", "y", "z", "vx", "vy", "vz")[:fields]
+    over = [axis for axis, error, span in zip(axes, h["max_error"], spans)
             if error > r["target"] * span]
     row["package_bytes"] = h["bytes"]
     row["compression_ratio"] = raw / h["bytes"]
     row["bits_per_point"] = 8 * h["bytes"] / n
-    row["psnr_db"] = 10 * math.log10(n * sum(x*x for x in spans) / sum(h["sse"]))
-    row["axes_over_target"] = "".join(over) or "none"
+    if fields == 6:
+        # Equal field weighting avoids adding squared distances to squared speeds.
+        normalized_sse = sum(e / (span * span) for e, span in zip(h["sse"], spans))
+        row["psnr_db"] = 10 * math.log10(6 * n / normalized_sse)
+        for group, start in (("position", 0), ("velocity", 3)):
+            peak = sum(x*x for x in spans[start:start+3])
+            row[group + "_psnr_db"] = 10 * math.log10(n * peak / sum(h["sse"][start:start+3]))
+    else:
+        row["psnr_db"] = 10 * math.log10(n * sum(x*x for x in spans) / sum(h["sse"]))
+    row["axes_over_target"] = ("|" if fields == 6 else "").join(over) or "none"
     validate(d["wall_ms"], REPEATS)
     validate([d["first_ms"]], 1)
     for key, times, scale in (
@@ -118,6 +127,10 @@ def summarize(r):
     ):
         validate(times, REPEATS)
         row[key + "_GB_s"] = raw / (median(times) * scale)
+    if fields == 6:
+        for axis, span, error, sse in zip(axes, spans, h["max_error"], h["sse"]):
+            row[axis + "_psnr_db"] = 10 * math.log10(n * span**2 / sse)
+            row[axis + "_bound_fraction"] = error / (r["target"] * span)
     return row
 
 
@@ -131,9 +144,13 @@ def report(data, output):
     for ds in datasets:
         if len({tuple(r["ranges"]) for r in samples if r["dataset"] == ds}) != 1:
             raise ValueError(f"Input range mismatch for {ds}")
-    rows = [summarize(index[key]) for key in keys]
+    fields = data.get("fields", 3)
+    if fields not in (3, 6):
+        raise ValueError("Expected three or six fields")
+    rows = [summarize(index[key], fields) for key in keys]
+    name = "six-field" if fields == 6 else "xyz"
     output.mkdir(parents=True, exist_ok=True)
-    with (output / "xyz.csv").open("w", newline="") as stream:
+    with (output / (name + ".csv")).open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=rows[0], lineterminator="\n")
         writer.writeheader()
         for row in rows:

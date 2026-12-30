@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add a six-field benchmark with row-preserving XnYGZip and GPZ adapters,
+  a shared velocity coder and per-field quality checks. Share the runner,
+  HM1 export, timing and reporting code with the XYZ suite.
+
 - Refresh the 36 device measurements, plot and report with the XYZ range
   scan excluded. Preserve a link to the previous timing definition.
 

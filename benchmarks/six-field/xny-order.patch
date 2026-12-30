@@ -1,0 +1,98 @@
+--- a/xnygzip.cu
++++ b/xnygzip.cu
+@@ -58,6 +58,9 @@
+ constexpr int SLOT_BYTES = MAX_BLOCK_BYTES;
+ constexpr int STAGE_WORDS = MAX_BLOCK_BYTES / 4;
+ constexpr int KMAX = 6;
++// A sort value holds the residual and a temporary tile-local source row.
++static_assert(3 * KMAX <= 22);
++__device__ uint16_t *row_order;
+ constexpr int LIMIT_BITS = 12288 * 8;   // larger payloads fall back to lossless
+
+ // block modes (4-bit field; 7..13 unused)
+@@ -416,7 +419,7 @@
+     int32_t cc[IPT][3];
+ #pragma unroll
+     for (int i = 0; i < IPT; ++i) {
+-        vals[i] = 0;
++        vals[i] = (i * BT + threadIdx.x) << 22;
+         cc[i][0] = cc[i][1] = cc[i][2] = 0;
+         if (!((qvmask >> i) & 1u)) continue;
+         const int32_t qx = q[i][0], qy = q[i][1], qz = q[i][2];
+@@ -426,7 +429,7 @@
+             int32_t cx, cy, cz;
+             to_center_int(qx, qy, qz, k, cx, cy, cz);
+             cc[i][0] = cx >> k; cc[i][1] = cy >> k; cc[i][2] = cz >> k;
+-            vals[i] = to_cidx(qx, qy, qz, k);
++            vals[i] |= to_cidx(qx, qy, qz, k);
+         }
+         cc[i][0] >>= 1; cc[i][1] >>= 1;
+     }
+@@ -576,7 +579,7 @@
+     if (!ki.valid) return;
+     // padding keys masked to [0,end_bit) are all-ones (2^end_bit - 1 >= lin > every valid key)
+     const int end_bit = max(1, (int)bitw64(ki.lin));
+-    const bool konly = ki.rb == 0;   // flat: keys only
++    const bool konly = false;   // flat cells also carry source rows
+     if (end_bit <= 32) {
+         uint32_t k32[IPT];
+ #pragma unroll
+@@ -763,7 +766,7 @@
+             for (int i = 0; i < IPT / 2; ++i)
+                 d[i] = make_uint4((uint32_t)keys[2 * i], (uint32_t)(keys[2 * i] >> 32), (uint32_t)keys[2 * i + 1], (uint32_t)(keys[2 * i + 1] >> 32));
+         }
+-        if (x.rb) {
++        { // Cache the source rows even for flat cells.
+             uint4* d = reinterpret_cast<uint4*>(wslot + 8192 + (size_t)t * IPT * 4);
+ #pragma unroll
+             for (int i = 0; i < IPT / 4; ++i) d[i] = make_uint4(vals[4 * i], vals[4 * i + 1], vals[4 * i + 2], vals[4 * i + 3]);
+@@ -831,7 +834,7 @@
+ #pragma unroll
+                 for (int i = 0; i < IPT / 2; ++i) { const uint4 v = d[i]; keys[2 * i] = v.x | (uint64_t)v.y << 32; keys[2 * i + 1] = v.z | (uint64_t)v.w << 32; }
+             }
+-            if (ki.rb) {
++            { // Restore the source rows with the winner.
+                 const uint4* d = reinterpret_cast<const uint4*>(wslot + 8192 + (size_t)t * IPT * 4);
+ #pragma unroll
+                 for (int i = 0; i < IPT / 4; ++i) { const uint4 v = d[i]; vals[4 * i] = v.x; vals[4 * i + 1] = v.y; vals[4 * i + 2] = v.z; vals[4 * i + 3] = v.w; }
+@@ -915,6 +918,7 @@
+         for (int i = 0; i < IPT; ++i) {
+             const int l = i * BT + t;
+             if (l < nv) {
++                row_order[b0 + l] = l;
+                 put_bits(st, best.hdr_bits + (uint32_t)l * 96u, f2u(X[b0 + l]), 32);
+                 put_bits(st, best.hdr_bits + (uint32_t)l * 96u + 32u, f2u(Y[b0 + l]), 32);
+                 put_bits(st, best.hdr_bits + (uint32_t)l * 96u + 64u, f2u(Z[b0 + l]), 32);
+@@ -928,6 +932,7 @@
+ #pragma unroll
+             for (int i = 0; i < IPT; ++i)
+                 if ((qvmask >> i) & 1u) {
++                    row_order[b0 + r] = i * BT + t;
+                     const uint32_t pos = best.hdr_bits + r * W;
+                     put_bits(st, pos, (uint32_t)(q[i][0] - h.mn[0]), h.dbw);
+                     put_bits(st, pos + h.dbw, (uint32_t)(q[i][1] - h.mn[1]), h.cbw);
+@@ -951,11 +956,14 @@
+                 put_bits(st, cpos + S.goff_c[g] + (uint32_t)(j & (G - 1)) * h.wc[g], cnt - 1u, h.wc[g]);
+             }
+             const uint32_t rpos = cpos + best.count_bits;
+-            if (best.rb) {
++            {
+ #pragma unroll
+                 for (int i = 0; i < IPT; ++i) {
+                     const int p = t * IPT + i;
+-                    if (p < nvq) put_bits(st, rpos + (uint32_t)p * best.rb, vals[i], best.rb);
++                    if (p < nvq) {
++                        row_order[b0 + p] = vals[i] >> 22;
++                        if (best.rb) put_bits(st, rpos + (uint32_t)p * best.rb, vals[i] & ((1u << 22) - 1), best.rb);
++                    }
+                 }
+             }
+             epos = rpos + best.res_bits;
+@@ -965,6 +973,7 @@
+         for (int i = 0; i < IPT; ++i)
+             if ((exmask >> i) & 1u) {
+                 const int l = i * BT + t;
++                row_order[b0 + nvq + e] = l;
+                 put_bits(st, epos + e * 96u, f2u(X[b0 + l]), 32);
+                 put_bits(st, epos + e * 96u + 32u, f2u(Y[b0 + l]), 32);
+                 put_bits(st, epos + e * 96u + 64u, f2u(Z[b0 + l]), 32);

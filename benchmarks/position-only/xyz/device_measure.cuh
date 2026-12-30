@@ -18,46 +18,7 @@ __global__ void narrow_sizes(const uint32_t *sizes, uint16_t *out, int count) {
         out[i] = uint16_t(sizes[i]);
 }
 
-struct DeviceTimer final : hpz::detail::DeviceRangeObserver {
-    cudaEvent_t start, stop;
-    using Clock = std::chrono::steady_clock;
-    Clock::time_point wall;
-    DeviceTimer() {
-        XNYG_CHECK(cudaEventCreate(&start));
-        XNYG_CHECK(cudaEventCreate(&stop));
-    }
-    ~DeviceTimer() {
-        if (hpz::detail::device_range_observer == this)
-            hpz::detail::device_range_observer = nullptr;
-        cudaEventDestroy(start);
-        cudaEventDestroy(stop);
-    }
-
-    // HPZ scans inside compress(). The other codecs use the same scan in
-    // their adapter. Arm before either call and start only after min/max.
-    void arm() {
-        if (hpz::detail::device_range_observer)
-            throw std::logic_error("Device range timer already armed");
-        hpz::detail::device_range_observer = this;
-    }
-    void range_ready() override {
-        XNYG_CHECK(cudaDeviceSynchronize());
-        XNYG_CHECK(cudaEventRecord(start));
-        XNYG_CHECK(cudaEventSynchronize(start)); // CPU work starts after this timestamp.
-        wall = Clock::now();
-    }
-    float finish(double &elapsed) {
-        if (hpz::detail::device_range_observer)
-            throw std::logic_error("No completed device range scan before compression");
-        XNYG_CHECK(cudaDeviceSynchronize()); // Include nonblocking worker streams.
-        XNYG_CHECK(cudaEventRecord(stop));
-        XNYG_CHECK(cudaEventSynchronize(stop));
-        elapsed = std::chrono::duration<double, std::milli>(Clock::now() - wall).count();
-        float ms;
-        XNYG_CHECK(cudaEventElapsedTime(&ms, start, stop));
-        return ms;
-    }
-};
+#include "../../common/device_timer.cuh"
 
 // Give XnYGZip space before the aligned payload for its file header,
 // uint16 size table and the single-bound adapter's three inverse scales.

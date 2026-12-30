@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark HPZ FAST, XnYGZip and GPZ on full XYZ snapshots."""
+"""Benchmark HPZ FAST, XnYGZip and GPZ on full particle snapshots."""
 
 import argparse
 from datetime import datetime, timezone
@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from xyz.collect import CODECS, DATASETS, collect, report
+from common.collect import CODECS, DATASETS, collect, report
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,7 +35,7 @@ def environment():
     }
 
 
-def measure(build, datasets):
+def measure(build, datasets, six):
     os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
     os.environ.setdefault("GPZ_DIR", "research/GPZ")
     os.environ.setdefault("XNYGZIP_DIR", "research/XnYGZip")
@@ -48,16 +48,19 @@ def measure(build, datasets):
     for ds, path in inputs.items():
         if ds == "HM1" and not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run([sys.executable, "benchmarks/hypermillennium.py",
-                            "data/new_data/snapshot_7/cfg_7.0", path, "--box-int", "2131203619"],
+            subprocess.run([sys.executable, "benchmarks/common/hypermillennium.py",
+                            "data/new_data/snapshot_7/cfg_7.0", path, "--box-int", "2131203619",
+                            *(["--velocities"] if six else [])],
                            check=True)
-        for axis in ("xx", "yy", "zz"):
+        for axis in ("xx", "yy", "zz", "vx", "vy", "vz")[:6 if six else 3]:
             column = path / (axis + ".f32")
             if column.stat().st_size != 4 * DATASETS[ds]:
                 raise ValueError(f"Expected {DATASETS[ds]} float32 values in {column}")
 
-    subprocess.run(["bash", "benchmarks/xyz/build.sh"], check=True)
+    script = "six-field" if six else "position-only/xyz"
+    subprocess.run(["bash", f"benchmarks/{script}/build.sh"], check=True)
     info = environment()
+    (build / "environment.json").write_text(json.dumps(info, indent=2) + "\n")
     for ds, path in inputs.items():
         for codec in CODECS:
             print(f"Measuring {ds} {codec}", flush=True)
@@ -74,7 +77,7 @@ def measure(build, datasets):
                                 "--cpuctxsw=none", "--export=sqlite", "--force-overwrite=true",
                                 "--output", trace, *args, "--profile"],
                                stdout=log, stderr=subprocess.STDOUT, check=True)
-    return {"datasets": datasets, "environment": {"host_and_device": info},
+    return {"datasets": datasets, "fields": 6 if six else 3, "environment": {"host_and_device": info},
             "samples": collect(build, datasets)}
 
 
@@ -84,22 +87,26 @@ def main():
     mode.add_argument("--datasets", choices=DATASETS, nargs="+", help="default: all three")
     mode.add_argument("--report-only", type=Path, metavar="JSON",
                       help="regenerate CSV and plots from a saved run without CUDA")
-    parser.add_argument("--build", type=Path, default=ROOT / "build/benchmark")
+    parser.add_argument("--six-field", action="store_true", help="include vx, vy and vz")
+    parser.add_argument("--build", type=Path)
     args = parser.parse_args()
-    from xyz.plot import plot
+    from common.plot import plot
 
-    build = args.build.resolve()
+    name = "six-field" if args.six_field else "xyz"
+    build = args.build.resolve() if args.build else ROOT / "build" / ("six-field" if args.six_field else "benchmark")
     output = build / "results"
     if args.report_only:
         data = json.loads(args.report_only.read_text())
+        if data.get("fields", 3) != (6 if args.six_field else 3):
+            parser.error("Use --six-field only with six-field samples")
     else:
         os.chdir(ROOT)
         datasets = args.datasets or list(DATASETS)
         if len(datasets) != len(set(datasets)):
             parser.error("Provide each dataset once")
-        data = measure(build, datasets)
+        data = measure(build, datasets, args.six_field)
     rows = report(data, output)
-    (output / "xyz.json").write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+    (output / (name + ".json")).write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
     plot(rows, data["datasets"], output)
     print(f"Results in {output}")
 
