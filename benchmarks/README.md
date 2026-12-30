@@ -5,6 +5,7 @@ Each codec receives the same float32 positions in snapshot order. The four
 targets are `1e-2`, `1e-3`, `1e-4` and `1e-5` times each axis's range.
 Velocities and particle IDs are excluded.
 
+See the [results summary](SUMMARY.md) for comparisons across all four targets.
 The [36-row table](results/xyz.csv) gives compression ratio, bitrate, PSNR,
 bound violations and throughput for each case. The [raw samples](results/xyz.json)
 include the software revisions, GPU, five timings per metric, coordinate
