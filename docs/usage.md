@@ -32,7 +32,6 @@ Use `--pos-only --tile 1024` or set `Options::positions_only = true` and
 `Options::tile = 1024` to enable the specialized XYZ encoder on regular grids.
 
 Use `--high` or `Options::mode = hpz::Mode::High` for chunk-wide sorting.
-This gives smaller files on [HACC XYZ](../benchmarks/hacc-xyz-comparison.md).
 Use `--entropy golomb` or `Options::entropy = hpz::Entropy::Golomb` to select
 the Golomb-family coder.
 

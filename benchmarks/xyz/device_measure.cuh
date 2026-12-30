@@ -111,8 +111,11 @@ Errors check_package(const Columns &input, Columns &scaled, const Triple &ranges
     View p{input[0].data(), post[1] == 1 ? input[1].data() : scaled[1].data(),
                             post[2] == 1 ? input[2].data() : scaled[2].data()};
     const auto first = file.begin() + sizeof(saved);
-    if (gp)
-        return gpz_errors(input, saved, p, std::vector<uint8_t>(first, file.end()), eps, segment);
+    if (gp) {
+        std::vector<float> decoded(3 * n);
+        gpz_decode(Bytes(first, file.end()), decoded.data());
+        return gpz_errors(input, saved, p, decoded, eps, segment);
+    }
     xnyg::Compressed c;
     std::memcpy(&c.fh, &*first, sizeof(c.fh));
     auto sizes = first + sizeof(c.fh);
@@ -144,7 +147,7 @@ void run_device(const std::string &codec, const Columns &input, Columns &scaled,
     if (!hp && !gp) xny.init(xyz);
     hpz::DeviceCompressor encoder;
     DeviceTimer timer;
-    std::vector<double> wall, events, baseline, baseline_wall;
+    std::vector<double> wall, events;
     std::vector<uint8_t> file;
     Triple post{1,1,1};
     float eps = 0;
@@ -202,22 +205,9 @@ void run_device(const std::string &codec, const Columns &input, Columns &scaled,
     xny.release(); // The full-snapshot verifier needs its own device workspace.
     Errors errors;
     if (hp) {
-        // The original API returns a host vector. Upload it to reach the
-        // identical device endpoint, then verify the two packages byte for byte.
-        DeviceBuffer<uint8_t> staged(bytes);
-        for (int rep = -1; rep < 5; ++rep) {
-            timer.arm();
-            const auto old = hpz::compress(device, options);
-            if (old.size() != bytes) throw std::runtime_error("HPZ package size mismatch");
-            XNYG_CHECK(cudaMemcpy(staged.get(), old.data(), bytes, cudaMemcpyHostToDevice));
-            double ms;
-            const float elapsed = timer.finish(ms);
-            if (rep >= 0) {
-                baseline.push_back(elapsed);
-                baseline_wall.push_back(ms);
-            }
-            if (rep == 4 && old != file) throw std::runtime_error("Device archive mismatch");
-        }
+        // Check the device archive against the host writer outside the timing interval.
+        if (hpz::compress(device, options) != file)
+            throw std::runtime_error("Device archive mismatch");
         std::vector<float> output(3*n);
         float *out[6]{output.data(), output.data() + n, output.data() + 2*n};
         const auto stats = hpz::decompress_with_stats(file.data(), file.size(), host, out, options.streams);
@@ -235,10 +225,7 @@ void run_device(const std::string &codec, const Columns &input, Columns &scaled,
     std::cout << ",\"ranges\":"; print_array(ranges);
     std::cout << ",\"max_error\":"; print_array(errors.maximum);
     std::cout << ",\"sse\":"; print_array(errors.sse);
-    if (hp) {
-        std::cout << ",\"baseline_ms\":"; print_array(baseline);
-        std::cout << ",\"baseline_wall_ms\":"; print_array(baseline_wall);
-    } else {
+    if (!hp) {
         std::cout << ",\"eps\":" << eps << ",\"postscale\":"; print_array(post);
         if (gp) std::cout << ",\"segment\":" << segment;
     }

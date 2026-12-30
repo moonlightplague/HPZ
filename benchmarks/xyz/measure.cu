@@ -9,7 +9,6 @@
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
-#include <sstream>
 #include <stdexcept>
 
 namespace {
@@ -35,6 +34,7 @@ struct Errors {
 };
 
 __global__ void xyz_begin() {}
+__global__ void xyz_decode() {}
 __global__ void xyz_end() {}
 
 // Both single-bound codecs use this adapter. Scaling by powers of two is
@@ -78,39 +78,36 @@ double prepare(const Columns &input, Columns &scaled, const Triple &ranges, Trip
     return double(hi) - lo;
 }
 
-std::vector<uint8_t> gpz_encode(const View &p, float eps, int segment) {
+using Bytes = std::vector<uint8_t>;
+
+Bytes gpz_encode(const View &p, float eps, int segment) {
+    using hpz::detail::DeviceBuffer;
+    DeviceBuffer<float> data(3 * n);
+    DeviceBuffer<unsigned char> scratch(4 * axis_bytes);
     CudaWarpCompress encoder(CudaConfig(segment, false, 3, n, "abs", eps, eps, 32));
-    float *data;
-    unsigned char *scratch;
-    XNYG_CHECK(cudaMalloc(&data, 3 * axis_bytes));
-    XNYG_CHECK(cudaMalloc(&scratch, 4 * axis_bytes));
     for (int a = 0; a < 3; ++a)
-        XNYG_CHECK(cudaMemcpy(data + a * n, p[a], axis_bytes, cudaMemcpyHostToDevice));
+        XNYG_CHECK(cudaMemcpy(data.get() + a * n, p[a], axis_bytes, cudaMemcpyHostToDevice));
     uint64_t size = 0;
-    encoder.compress(data, scratch, &size, "none");
+    encoder.compress(data.get(), scratch.get(), &size, "none");
     if (encoder.getConfig().seg_size != segment || !size || size > 3 * axis_bytes)
         throw std::runtime_error("Unexpected GPZ segment or byte count");
-    std::vector<uint8_t> file(size);
-    XNYG_CHECK(cudaMemcpy(file.data(), data, size, cudaMemcpyDeviceToHost));
-    XNYG_CHECK(cudaFree(scratch));
-    XNYG_CHECK(cudaFree(data));
+    Bytes file(size);
+    XNYG_CHECK(cudaMemcpy(file.data(), data.get(), size, cudaMemcpyDeviceToHost));
     return file;
 }
 
-Errors gpz_errors(const Columns &input, const Triple &post, const View &p,
-                  const std::vector<uint8_t> &file, float eps, int segment) {
-    unsigned char *encoded;
-    float *output;
-    XNYG_CHECK(cudaMalloc(&encoded, file.size()));
-    XNYG_CHECK(cudaMalloc(&output, 3 * axis_bytes));
-    XNYG_CHECK(cudaMemcpy(encoded, file.data(), file.size(), cudaMemcpyHostToDevice));
+void gpz_decode(const Bytes &file, float *out) {
+    using hpz::detail::DeviceBuffer;
+    DeviceBuffer<unsigned char> encoded(file.size());
+    DeviceBuffer<float> output(3 * n);
+    encoded.upload(file.data(), file.size());
     CudaWarpCompress decoder;
-    decoder.decompress(output, output + n, output + 2 * n, encoded, "none");
-    std::vector<float> decoded(3 * n);
-    XNYG_CHECK(cudaMemcpy(decoded.data(), output, 3 * axis_bytes, cudaMemcpyDeviceToHost));
-    XNYG_CHECK(cudaFree(encoded));
-    XNYG_CHECK(cudaFree(output));
+    decoder.decompress(output.get(), output.get() + n, output.get() + 2 * n, encoded.get(), "none");
+    output.download(out, 3 * n);
+}
 
+Errors gpz_errors(const Columns &input, const Triple &post, const View &p,
+                  const std::vector<float> &decoded, float eps, int segment) {
     std::vector<Errors> partial(blocks);
     const float inv = 1.f / (2 * eps);
 #pragma omp parallel for
@@ -190,92 +187,106 @@ void print_array(const Values &values) {
 
 void run(const std::string &codec, const Columns &input, Columns &scaled, const Triple &ranges,
          double target, int segment, bool profile) {
-    const bool fast = codec == "HPZ-FAST", hp = codec == "HPZ" || fast, gp = codec == "GPZ";
+    const bool hp = codec == "HPZ-FAST", gp = codec == "GPZ";
     hpz::Options options;
     options.positions_only = true;
-    options.mode = fast ? hpz::Mode::Fast : hpz::Mode::High;
-    options.entropy = fast ? hpz::Entropy::Golomb : hpz::Entropy::Token;
-    if (fast) {
-        options.tile = 1024;
-    }
+    options.tile = 1024;
+    options.entropy = hpz::Entropy::Golomb;
     options.eps_pos = target;
     const hpz::Fields fields{input[0].data(), input[1].data(), input[2].data(), nullptr, nullptr, nullptr, n};
-    std::vector<double> wall;
+    std::vector<float> output(3 * n);
+    float *out[6]{output.data(), output.data() + n, output.data() + 2*n};
+    std::vector<double> encode_ms, decode_ms;
     uint64_t bytes = 0;
     Errors errors;
-    float eps = 0;
-    Triple post{1, 1, 1};
-    View p{input[0].data(), input[1].data(), input[2].data()};
     for (int rep = -1; rep < 5; ++rep) {
-        std::vector<uint8_t> file;
+        Bytes file;
         xnyg::Compressed compressed;
         std::vector<uint16_t> sizes;
-        std::string manifest;
-        if (profile && rep >= 0) {
+        Triple post{1, 1, 1};
+        View p{input[0].data(), input[1].data(), input[2].data()};
+        float eps = 0;
+        const bool trace = profile && rep >= 0;
+        if (trace) {
             xyz_begin<<<1,1>>>();
             XNYG_CHECK(cudaDeviceSynchronize());
         }
-        const auto start = std::chrono::steady_clock::now();
+        using Clock = std::chrono::steady_clock;
+        const auto start = Clock::now();
+        uint64_t current;
         if (hp) {
             file = hpz::compress(fields, options);
+            current = file.size();
         } else {
             const double requested = target * prepare(input, scaled, ranges, post);
             eps = float(requested);
             if (gp && eps > requested) eps = std::nextafter(eps, 0.f);
-            if (post[1] != 1 || post[2] != 1) {
-                p[1] = scaled[1].data();
-                p[2] = scaled[2].data();
-                std::ostringstream meta;
-                meta << std::setprecision(17) << "{\n  \"position\": \"" << codec
-                     << "\",\n  \"xyz_postscale\": [\n    1,\n    " << post[1]
-                     << ",\n    " << post[2] << "\n  ]\n}\n";
-                manifest = meta.str();
-            }
+            for (int a : {1, 2})
+                if (post[a] != 1) p[a] = scaled[a].data();
+            current = sizeof(post);
             if (gp) {
                 file = gpz_encode(p, eps, segment);
+                current += file.size();
             } else {
-                compressed = xnyg::compress(p[0], p[1], p[2],
-                                             n, eps, xnyg::Config{}, false, blocks);
+                compressed = xnyg::compress(p[0], p[1], p[2], n, eps, xnyg::Config{}, false, blocks);
                 sizes.assign(compressed.sizes.begin(), compressed.sizes.end());
+                if (!std::equal(sizes.begin(), sizes.end(), compressed.sizes.begin()))
+                    throw std::runtime_error("XnYGZip size table overflow");
+                current += compressed.file_bytes();
             }
         }
         XNYG_CHECK(cudaDeviceSynchronize());
-        const auto stop = std::chrono::steady_clock::now();
-        if (profile && rep >= 0) {
+        const auto encoded = Clock::now();
+        if (trace) {
+            xyz_decode<<<1,1>>>();
+            XNYG_CHECK(cudaDeviceSynchronize());
+        }
+        const auto decoding = Clock::now();
+        if (hp) {
+            hpz::decompress(file.data(), file.size(), out, false, options.streams);
+        } else {
+            if (gp) {
+                gpz_decode(file, out[0]);
+            } else {
+                compressed.sizes.assign(sizes.begin(), sizes.end());
+                xnyg::decompress(compressed, out[0], out[1], out[2], nullptr, nullptr, blocks);
+            }
+            for (int a : {1, 2}) {
+                if (post[a] == 1) continue;
+#pragma omp parallel for
+                for (size_t i = 0; i < n; ++i)
+                    out[a][i] = float(double(out[a][i]) * post[a]);
+            }
+        }
+        XNYG_CHECK(cudaDeviceSynchronize());
+        const auto stop = Clock::now();
+        if (trace) {
             xyz_end<<<1,1>>>();
             XNYG_CHECK(cudaDeviceSynchronize());
         }
-        const uint64_t current = manifest.size() + (hp || gp ? file.size() : compressed.file_bytes());
         if (rep >= 0) {
             if (current != bytes) throw std::runtime_error("Inconsistent compressed size");
-            wall.push_back(std::chrono::duration<double, std::milli>(stop - start).count());
+            encode_ms.push_back(std::chrono::duration<double, std::milli>(encoded - start).count());
+            decode_ms.push_back(std::chrono::duration<double, std::milli>(stop - decoding).count());
         }
         bytes = current;
         if (rep != 4 || profile) continue;
         if (hp) {
-            std::vector<float> output(3 * n);
-            float *out[6]{output.data(), output.data() + n, output.data() + 2*n};
             const auto stats = hpz::decompress_with_stats(file.data(), bytes, fields, out, options.streams);
             for (int a = 0; a < 3; ++a) {
                 errors.sse[a] = stats.fields[a].squared_error_sum;
                 errors.maximum[a] = stats.fields[a].maximum_error;
             }
         } else {
-            if (!gp && !std::equal(sizes.begin(), sizes.end(), compressed.sizes.begin()))
-                throw std::runtime_error("XnYGZip size table overflow");
-            errors = gp ? gpz_errors(input, post, p, file, eps, segment)
+            errors = gp ? gpz_errors(input, {1,1,1}, p, output, eps, segment)
                         : xny_errors(input, post, p, compressed);
         }
     }
     std::cout << std::setprecision(17) << "{\"codec\":\"" << codec << "\",\"target\":" << target
               << ",\"bytes\":" << bytes << ",\"points\":" << n;
-    if (!hp) {
-        std::cout << ",\"epsilon\":" << eps << ",\"postscale\":";
-        print_array(post);
-    }
-    if (gp) std::cout << ",\"segment\":" << segment;
     if (!profile) {
-        std::cout << ",\"wall_ms\":"; print_array(wall);
+        std::cout << ",\"encode_ms\":"; print_array(encode_ms);
+        std::cout << ",\"decode_ms\":"; print_array(decode_ms);
         std::cout << ",\"ranges\":"; print_array(ranges);
         std::cout << ",\"sse\":"; print_array(errors.sse);
         std::cout << ",\"max_error\":"; print_array(errors.maximum);
@@ -288,9 +299,9 @@ void run(const std::string &codec, const Columns &input, Columns &scaled, const 
 int main(int argc, char **argv) try {
     const bool device = argc == 4 && std::string(argv[3]) == "--device";
     if (!device && argc != 3 && (argc != 4 || std::string(argv[3]) != "--profile"))
-        throw std::runtime_error("Usage: measure DATASET XnYGZip|GPZ|HPZ|HPZ-FAST [--profile|--device]");
+        throw std::runtime_error("Usage: measure DATASET XnYGZip|GPZ|HPZ-FAST [--profile|--device]");
     const std::string codec = argv[2];
-    if (codec != "XnYGZip" && codec != "GPZ" && codec != "HPZ" && codec != "HPZ-FAST")
+    if (codec != "XnYGZip" && codec != "GPZ" && codec != "HPZ-FAST")
         throw std::runtime_error("Unknown codec");
     axis_bytes = std::filesystem::file_size(std::filesystem::path(argv[1]) / "xx.f32");
     n = axis_bytes / sizeof(float);
@@ -318,7 +329,6 @@ int main(int argc, char **argv) try {
     }
     const int segments[]{2, 2, 32, 64};
     const double targets[]{1e-2, 1e-3, 1e-4, 1e-5};
-    if (device && codec == "HPZ") throw std::runtime_error("Device suite requires HPZ-FAST");
     for (int i = 0; i < 4; ++i) {
         if (device)
             run_device(codec, input, scaled, ranges, targets[i], segments[i]);
