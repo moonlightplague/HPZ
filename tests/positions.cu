@@ -746,6 +746,20 @@ void fast_joint_tiles() {
             hpz::decompress_verified(file.data(), file.size(), input, out, 1);
         }
     }
+
+    // Repeat positions with different velocities on both sides of the
+    // high Hilbert bit. A lost row or a different tie order must be
+    // visible to the independent verifier, even in the partial tile.
+    for (size_t i = 0; i < n; ++i)
+        v[i] = float(int(i * 37 % 461) - 230);
+    options.entropy = hpz::Entropy::Auto;
+    options.eps_pos = options.eps_vel = 1e-4;
+    const auto file = hpz::compress(input, options);
+    const auto directory = read_directory(file.data(), file.size());
+    const auto chunk = read_chunk(file.data(), directory.chunks.at(0), false);
+    check(chunk.scheme == Scheme::Lorenzo && chunk.velocity.key_bits == 1 &&
+          chunk.position.bits == 63, "Lorenzo v1 tie order");
+    hpz::decompress_verified(file.data(), file.size(), input, out, 1);
 }
 
 void edge_cases() {

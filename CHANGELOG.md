@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Test the v1 Lorenzo tie order with collocated particles, distinct
+  velocities and a partial final tile using independent row verification.
+
 - Document automatic entropy selection, v1 ordering, GPU workspace
   requirements and the unchanged six-field comparison protocol.
 
