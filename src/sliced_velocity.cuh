@@ -388,7 +388,7 @@ struct AddQuantizedVelocity {
 
 template<class Gap>
 __global__ void __launch_bounds__(slice_threads, 3)
-decode_velocity_slices(VelocityStreamViews streams, RunStarts starts, uint32_t n,
+decode_velocity_slices(const __grid_constant__ VelocityStreamViews streams, RunStarts starts, uint32_t n,
                        VelocityParams params, const SliceCounts *offsets, Axes<float> output,
                        uint32_t *error, const Gap *token_gaps) {
     using ResidualScan = cub::BlockScan<QuantizedVelocity, slice_threads>;
@@ -433,6 +433,7 @@ decode_velocity_slices(VelocityStreamViews streams, RunStarts starts, uint32_t n
 
     QuantizedVelocity q[slice_items];
     bool invalid = false;
+#pragma unroll
     for (int axis = 0; axis < 3; ++axis) {
         uint32_t delta[slice_items];
         if (!decode_items(streams.residual[axis], offsets[sb].first_codes, segments, golomb, delta)) {

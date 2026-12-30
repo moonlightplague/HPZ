@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Skip constant radix digits, narrow sorted multiset cells and use a
+  32-bit warp selector and packed scan for Lorenzo residuals. Decode
+  four deltas per thread and avoid local copies of velocity parameters.
+
 - Pack six-field FAST Golomb archives and compute v1 checksums on the GPU.
   Reuse device storage, combine velocity planning and writing, and carry
   tile-local row indices in the Lorenzo sort. Test against chunked encoding.

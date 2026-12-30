@@ -1,170 +1,8 @@
 #pragma once
 
+#include "joint_tiles.cuh"
+
 namespace hpz::detail {
-
-// Fixed scratch slots let each CTA plan and write its slice without waiting
-// for a global scan. Raw coding bounds a zigzag delta of two int16s at 17 bits.
-constexpr uint32_t residual_stride = 17 * codes_per_superblock;
-
-struct VelocitySlots {
-    uint8_t *codes;
-    uint32_t *words;
-    SliceLayout *layouts;
-    uint32_t stride;
-
-    __device__ uint8_t *selectors(uint32_t slot, int axis) const {
-        return codes + slot * velocity_plan_codes + axis * codes_per_superblock;
-    }
-    __device__ uint32_t *payload(uint32_t slot, int axis) const {
-        return words + size_t(slot) * stride + axis * residual_stride;
-    }
-};
-
-__global__ void __launch_bounds__(slice_threads, 3)
-encode_multiset_slots(const uint64_t *keys, uint32_t n, VelocityParams params, VelocitySlots out) {
-    __shared__ VelocityPlanScratch<uint32_t> scratch;
-    __shared__ uint8_t codes[velocity_plan_codes];
-    __shared__ SliceLayout layout;
-    __shared__ uint32_t words[superblock];
-    __shared__ WriteScan<slice_items>::TempStorage scan;
-    const uint32_t slot = blockIdx.x, start = slot * superblock;
-    const uint32_t valid = min(uint32_t(superblock), n - start);
-    plan_velocity_slice(keys + start, valid, params, codes, layout, scratch);
-    if (!threadIdx.x)
-        out.layouts[slot] = layout;
-    for (int a = 0; a < 4; ++a) {
-        const auto count = layout.counts.segments;
-        const auto *symbols = a == 3 ? scratch.symbols.gaps : scratch.symbols.first[a];
-        write_velocity_slice(symbols, a == 3 ? valid - count : count, codes + a * codes_per_superblock,
-                             out.selectors(slot, a), 0, out.payload(slot, a), 0, layout.words[a], words, scan);
-    }
-}
-
-// The high Hilbert bit is the high X bit. Lower bits of the sort key
-// carry the original row within the tile, already in stable input order.
-template<int Tile, int Threads>
-__global__ void __launch_bounds__(Threads, 2)
-encode_lorenzo_tiles(Channels<const float> input, uint32_t n, PositionParams pos, VelocityParams vel,
-                     TileSlots output, uint16_t *rows, uint32_t *status) {
-    constexpr int items = Tile / Threads;
-    constexpr int row_bits = Tile == 4096 ? 12 : 10;
-    constexpr int shift = row_bits + 1;
-    extern __shared__ __align__(16) unsigned char bytes[];
-    auto &tile = *reinterpret_cast<TileRuns<uint64_t, Tile, false, Threads> *>(bytes);
-    const uint32_t begin = blockIdx.x * Tile;
-    const uint32_t valid = min(uint32_t(Tile), n - begin);
-    const uint32_t first = warp_striped_first<items>();
-    uint64_t keys[items];
-    bool ok = true;
-#pragma unroll
-    for (int j = 0; j < items; ++j) {
-        const uint32_t i = first + j * warp_size;
-        keys[j] = UINT64_MAX;
-        if (i < valid) {
-            uint32_t q[3];
-#pragma unroll
-            for (int a = 0; a < 3; ++a) {
-                const float v = input.data[a][begin + i];
-                const float scaled = __fmul_rn(v - pos.lo[a], pos.inv[a]);
-                q[a] = __float2uint_rd(fminf(fmaxf(scaled, 0.f), float(pos.cmax[a])));
-                ok &= position_within_bound(v, q[a], pos, a);
-            }
-            const int vx = __float2int_rn(__fmul_rn(input.data[3][begin + i], vel.inv[0]));
-            const uint32_t tie = (uint32_t(vx + vel.offset[0]) >> (vel.bits - 1)) & 1;
-            keys[j] = (morton(q[0], q[1], q[2]) << shift) | (tie << row_bits) | i;
-        }
-    }
-    if (!ok)
-        atomicOr(status, needs_exceptions);
-    for (int bit = row_bits; bit < pos.bits + shift; bit += tile_radix) {
-        int ranks[items];
-        TileRank<Threads>(tile.rank).RankKeys(keys, ranks, TileDigit{bit});
-#pragma unroll
-        for (int j = 0; j < items; ++j)
-            tile.cells[ranks[j]] = keys[j];
-        __syncthreads();
-        if (bit + tile_radix >= pos.bits + shift)
-            break;
-#pragma unroll
-        for (int j = 0; j < items; ++j)
-            keys[j] = tile.cells[first + j * warp_size];
-        __syncthreads();
-    }
-    for (uint32_t i = threadIdx.x; i < valid; i += Threads)
-        rows[begin + i] = tile.cells[i] & (Tile - 1);
-    const uint32_t runs = tile_run_starts(tile, valid, shift);
-    for (uint32_t i = 0; i < valid; i += superblock) {
-        const auto slot = (begin + i) / superblock;
-        if (i < runs)
-            encode_tile_block(tile, i, min(uint32_t(superblock), runs - i), slot, output, shift);
-        else if (!threadIdx.x)
-            output.layouts[slot] = {};
-    }
-}
-
-__global__ void __launch_bounds__(slice_threads, 4)
-encode_lorenzo_slots(Axes<const float> input, uint32_t n, uint32_t tile, VelocityParams params,
-                     const uint16_t *rows, VelocitySlots out, uint32_t *status) {
-    __shared__ int q[superblock + 1];
-    __shared__ uint8_t codes[codes_per_superblock];
-    __shared__ uint32_t bits[codes_per_superblock], words[residual_stride];
-    __shared__ WriteScan<slice_items>::TempStorage scan;
-    const uint32_t slot = blockIdx.x, start = slot * superblock;
-    const uint32_t valid = min(uint32_t(superblock), n - start);
-    const int a = blockIdx.y;
-    const auto *src = input.data[a] + (start & ~(tile - 1));
-    bool ok = true;
-    if (!threadIdx.x)
-        q[0] = 0;
-#pragma unroll
-    for (int j = 0; j < slice_items; ++j) {
-        const uint32_t i = threadIdx.x + j * slice_threads;
-        if (i < valid) {
-            const float v = src[rows[start + i]];
-            const int value = __float2int_rn(__fmul_rn(v, params.inv[a]));
-            ok &= velocity_within_bound(v, value, params, a);
-            ok &= value >= INT16_MIN && value <= INT16_MAX && uint32_t(value + params.offset[a]) < (1u << params.bits);
-            q[i + 1] = ok ? value : 0;
-        }
-    }
-    if (!ok)
-        atomicOr(status, needs_exceptions);
-    __syncthreads();
-#pragma unroll
-    for (int j = 0; j < slice_items; ++j) {
-        const uint32_t i = threadIdx.x + j * slice_threads;
-        const auto code = choose_code<uint32_t>(i < valid ? zigzag(q[i + 1] - q[i]) : 0, warp_size, true);
-        if (!(i % warp_size)) {
-            codes[i / warp_size] = code.code;
-            bits[i / warp_size] = code.bits;
-        }
-    }
-    __syncthreads();
-    if (threadIdx.x < warp_size) {
-        out.selectors(slot, a)[threadIdx.x] = codes[threadIdx.x];
-        const auto count = (warp_sum(bits[threadIdx.x]) + 31) / 32;
-        if (!threadIdx.x) {
-            bits[0] = count;
-            out.layouts[slot].words[a] = count;
-            if (!a) {
-                out.layouts[slot].counts = {0, codes_per_superblock, 0};
-                out.layouts[slot].words[3] = 0;
-            }
-        }
-    }
-    __syncthreads();
-    if (bits[0]) {
-        uint32_t symbols[slice_items];
-        int selectors[slice_items];
-#pragma unroll
-        for (int j = 0; j < slice_items; ++j) {
-            const uint32_t i = threadIdx.x * slice_items + j;
-            symbols[j] = i < valid ? zigzag(q[i + 1] - q[i]) : 0;
-            selectors[j] = codes[i / warp_size];
-        }
-        write_items(symbols, selectors, bits[0], out.payload(slot, a), words, scan);
-    }
-}
 
 struct JointEnd {
     TileLayout pos;
@@ -236,8 +74,8 @@ struct JointWorkspace {
                                              cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));
         encode_lorenzo_tiles<Tile, Threads><<<(n + Tile - 1) / Tile, Threads, bytes, cuda_stream()>>>(
             input, n, chunk.position, chunk.velocity, tiles->view(), ids, status);
-        encode_lorenzo_slots<<<dim3(superblocks(n), 3), slice_threads, 0, cuda_stream()>>>(
-            input.group(3), n, Tile, chunk.velocity, ids, out, status);
+        encode_lorenzo_slots<Tile><<<dim3(superblocks(n), 3), slice_threads, 0, cuda_stream()>>>(
+            input.group(3), n, chunk.velocity, ids, out, status);
     }
 
     DeviceArchive encode(const Fields &fields, const Options &options, uint32_t *status,
@@ -248,12 +86,11 @@ struct JointWorkspace {
         const bool multiset = !vel.shift;
         if (multiset && (vel.key_bits > 32 || options.entropy == Entropy::Token || options.tile != 4096))
             return {};
-        if (!multiset && (pos.bits > 51 || !regular_grid(pos, grid)))
+        if (pos.bits > (multiset ? 32 : 51) || !regular_grid(pos, grid))
             return {};
-        if (!multiset)
-            for (int a = 0; a < 3; ++a)
-                if (!std::isfinite(vel.inv[a]))
-                    return {};
+        for (int a = 0; a < 3; ++a)
+            if (!std::isfinite(vel.inv[a]))
+                return {};
         auto chunk = make_chunk(uint32_t(fields.n), pos, vel);
         chunk.tile = options.tile;
         chunk.sliced_velocities = multiset;
@@ -276,7 +113,8 @@ struct JointWorkspace {
         cuda_zero(status, sizeof(uint32_t));
         if (multiset) {
             auto *keys = order.reserve(n);
-            launch_tiles<uint64_t, false, true>(input, chunk, grid, tiles->view(), keys, nullptr, nullptr, status, {});
+            encode_multiset_tiles<<<(n + 4095) / 4096, 512, 0, cuda_stream()>>>(
+                input, n, pos, vel, tiles->view(), keys, status);
             encode_multiset_slots<<<slots, slice_threads, 0, cuda_stream()>>>(keys, n, vel, out);
         } else {
             if (chunk.tile == 1024)
