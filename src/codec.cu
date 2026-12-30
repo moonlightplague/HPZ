@@ -13,6 +13,7 @@ thread_local DeviceRangeObserver *device_range_observer = nullptr;
 
 bool joint_candidate(const Fields &fields, const Options &options) {
     return !options.positions_only && options.mode == Mode::Fast && !options.domain &&
+           options.selected_entropy() == Entropy::Golomb &&
            fields.n && fields.n <= INT32_MAX && (options.tile == 4096 || options.tile == 1024) &&
            options.chunk % options.tile == 0 && fields.n <= 65535ull * options.chunk;
 }
@@ -764,6 +765,7 @@ std::vector<uint8_t> compress_input(const Fields &fields, const Options &options
             joint_order(position, velocity);
     }
 
+    const auto entropy = options.selected_entropy();
     const int concurrency = static_cast<int>(std::min<uint64_t>(options.streams, chunks));
     auto encode_file = [&](int workers, bool prefetch) {
         // Transfer ownership only on the first attempt. An allocation
@@ -806,12 +808,12 @@ std::vector<uint8_t> compress_input(const Fields &fields, const Options &options
                 preparation->begin(static_cast<uint32_t>(i));
             if (options.mode == Mode::Fast) {
                 return position.bits + velocity.key_bits <= 32 ?
-                    encode_fast_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.tile, options.entropy, preparation) :
-                    encode_fast_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.tile, options.entropy, preparation);
+                    encode_fast_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.tile, entropy, preparation) :
+                    encode_fast_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.tile, entropy, preparation);
             }
             return position.bits + velocity.key_bits <= 32 ?
-                encode_chunk<uint32_t>(input.view(), n, grid, position, velocity, options.entropy, preparation) :
-                encode_chunk<uint64_t>(input.view(), n, grid, position, velocity, options.entropy, preparation);
+                encode_chunk<uint32_t>(input.view(), n, grid, position, velocity, entropy, preparation) :
+                encode_chunk<uint64_t>(input.view(), n, grid, position, velocity, entropy, preparation);
         }, [&](size_t i, const Chunk &chunk) {
             OutputPreparation *preparation = workers == 1 || i == 0 ? &output_preparation : nullptr;
             append_chunk(file, static_cast<uint32_t>(i), chunks, chunk,
@@ -876,7 +878,7 @@ static void validate_compression(const Fields &fields, const Options &options, d
         throw std::invalid_argument("HPZ compression uses codec order");
     if (options.mode != Mode::High && options.mode != Mode::Fast)
         throw std::invalid_argument("Unknown compression mode");
-    if (options.entropy != Entropy::Golomb && options.entropy != Entropy::Token)
+    if (options.selected_entropy() != Entropy::Golomb && options.selected_entropy() != Entropy::Token)
         throw std::invalid_argument("Unknown entropy mode");
     if (options.mode == Mode::Fast && !supported_tile(options.tile))
         throw std::invalid_argument("FAST tile size must be 1024, 2048, or 4096");
@@ -912,7 +914,7 @@ std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
         cuda_check(cudaStreamSynchronize(nullptr));
     const bool host_pipeline = !fields.on_device && channels == 6 && chunks > 1 &&
                                options.streams == 1 && options.mode == Mode::Fast &&
-                               options.entropy == Entropy::Token && options.eb_mode == EbMode::Rel &&
+                               options.entropy != Entropy::Golomb && options.eb_mode == EbMode::Rel &&
                                options.tile == 4096;
     const auto chunk_count = static_cast<uint32_t>(chunks);
     const bool needs_extent = !(channels == 3 && options.domain && options.eb_mode == EbMode::Abs);

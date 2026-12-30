@@ -23,7 +23,12 @@ namespace {
 using namespace hpz::detail;
 
 static_assert(hpz::Options{}.mode == hpz::Mode::Fast);
-static_assert(hpz::Options{}.entropy == hpz::Entropy::Token);
+static_assert(hpz::Options{}.selected_entropy() == hpz::Entropy::Golomb);
+static_assert([] {
+    hpz::Options options;
+    options.positions_only = true;
+    return options.selected_entropy() == hpz::Entropy::Token;
+}());
 
 void check(bool condition, const char *message) {
     if (!condition)
@@ -656,7 +661,12 @@ void device_archives() {
             }
         }
     }
+    options.entropy = hpz::Entropy::Auto;
     options.eps_pos = 0;
+    compare();
+    options.eps_pos = options.eps_vel = 1e-3;
+    compare();
+    options.entropy = hpz::Entropy::Token;
     compare();
     fields.on_device = false;
     rejects([&] { compressor.compress(fields, options); });

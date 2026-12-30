@@ -84,7 +84,7 @@ struct JointWorkspace {
         const auto pos = make_position_params(grid, field_bounds(grid, 0, options.eb_mode, options.eps_pos));
         const auto vel = make_velocity_params(grid, field_bounds(grid, 3, options.eb_mode, options.eps_vel), pos.bits);
         const bool multiset = !vel.shift;
-        if (multiset && (vel.key_bits > 32 || options.entropy == Entropy::Token || options.tile != 4096))
+        if (multiset && (vel.key_bits > 32 || options.tile != 4096))
             return {};
         if (pos.bits > (multiset ? 32 : 51) || !regular_grid(pos, grid))
             return {};
