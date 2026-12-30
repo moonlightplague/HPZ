@@ -636,6 +636,28 @@ void device_archives() {
     }
     options.eps_pos = 0;
     compare();
+    // Compare against the chunked reference encoder across both velocity
+    // schemes, including a growing workspace and partially filled slots.
+    std::vector<float> v(n);
+    for (size_t i = 0; i < n; ++i)
+        v[i] = float(int(i * 101 % 503) - 251);
+    DeviceBuffer<float> dv(n);
+    dv.upload(v.data(), n);
+    fields.vx = fields.vy = fields.vz = dv.get();
+    options.positions_only = false;
+    options.entropy = hpz::Entropy::Golomb;
+    for (uint32_t tile : {1024, 4096}) {
+        options.tile = tile;
+        for (size_t count : {size_t(1), size_t(31), size_t(1025), size_t(4096), n}) {
+            fields.n = count;
+            for (double eps : {1e-2, 1e-4, 1e-5, 1e-3}) {
+                options.eps_pos = options.eps_vel = eps;
+                compare();
+            }
+        }
+    }
+    options.eps_pos = 0;
+    compare();
     fields.on_device = false;
     rejects([&] { compressor.compress(fields, options); });
 }

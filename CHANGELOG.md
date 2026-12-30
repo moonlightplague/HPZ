@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Pack six-field FAST Golomb archives and compute v1 checksums on the GPU.
+  Reuse device storage, combine velocity planning and writing, and carry
+  tile-local row indices in the Lorenzo sort. Test against chunked encoding.
+
 - Publish the 36 six-field measurements on full HACC, HM1 and EXAALT,
   with compression ratios, PSNR, bound checks and host, GPU and active
   kernel throughput. Verify the EXAALT rerun against the published data.
