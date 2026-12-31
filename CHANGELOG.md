@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Publish the full optimized six-field rerun with before-and-after GPU,
+  kernel and host throughput, quality checks and compression ratios.
+
 - Test the v1 Lorenzo tie order with collocated particles, distinct
   velocities and a partial final tile using independent row verification.
 
