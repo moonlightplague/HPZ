@@ -23,7 +23,12 @@ namespace {
 using namespace hpz::detail;
 
 static_assert(hpz::Options{}.mode == hpz::Mode::Fast);
-static_assert(hpz::Options{}.entropy == hpz::Entropy::Token);
+static_assert(hpz::Options{}.selected_entropy() == hpz::Entropy::Golomb);
+static_assert([] {
+    hpz::Options options;
+    options.positions_only = true;
+    return options.selected_entropy() == hpz::Entropy::Token;
+}());
 
 void check(bool condition, const char *message) {
     if (!condition)
@@ -636,6 +641,33 @@ void device_archives() {
     }
     options.eps_pos = 0;
     compare();
+    // Compare against the chunked reference encoder across both velocity
+    // schemes, including a growing workspace and partially filled slots.
+    std::vector<float> v(n);
+    for (size_t i = 0; i < n; ++i)
+        v[i] = float(int(i * 101 % 503) - 251);
+    DeviceBuffer<float> dv(n);
+    dv.upload(v.data(), n);
+    fields.vx = fields.vy = fields.vz = dv.get();
+    options.positions_only = false;
+    options.entropy = hpz::Entropy::Golomb;
+    for (uint32_t tile : {1024, 4096}) {
+        options.tile = tile;
+        for (size_t count : {size_t(1), size_t(31), size_t(1025), size_t(4096), n}) {
+            fields.n = count;
+            for (double eps : {1e-2, 1e-4, 1e-5, 1e-3}) {
+                options.eps_pos = options.eps_vel = eps;
+                compare();
+            }
+        }
+    }
+    options.entropy = hpz::Entropy::Auto;
+    options.eps_pos = 0;
+    compare();
+    options.eps_pos = options.eps_vel = 1e-3;
+    compare();
+    options.entropy = hpz::Entropy::Token;
+    compare();
     fields.on_device = false;
     rejects([&] { compressor.compress(fields, options); });
 }
@@ -714,6 +746,20 @@ void fast_joint_tiles() {
             hpz::decompress_verified(file.data(), file.size(), input, out, 1);
         }
     }
+
+    // Repeat positions with different velocities on both sides of the
+    // high Hilbert bit. A lost row or a different tie order must be
+    // visible to the independent verifier, even in the partial tile.
+    for (size_t i = 0; i < n; ++i)
+        v[i] = float(int(i * 37 % 461) - 230);
+    options.entropy = hpz::Entropy::Auto;
+    options.eps_pos = options.eps_vel = 1e-4;
+    const auto file = hpz::compress(input, options);
+    const auto directory = read_directory(file.data(), file.size());
+    const auto chunk = read_chunk(file.data(), directory.chunks.at(0), false);
+    check(chunk.scheme == Scheme::Lorenzo && chunk.velocity.key_bits == 1 &&
+          chunk.position.bits == 63, "Lorenzo v1 tie order");
+    hpz::decompress_verified(file.data(), file.size(), input, out, 1);
 }
 
 void edge_cases() {

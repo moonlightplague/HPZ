@@ -562,7 +562,7 @@ std::vector<uint8_t> device_chunk_header(const Chunk &chunk, std::vector<uint8_t
     header.reserve(chunk_header_bytes(chunk));
     ArchiveWriter writer(header);
     write_chunk_header(writer, chunk);
-    length = header.size() + stream_bytes(chunk.cells) + stream_bytes(chunk.counts) + 6 * chunk.cells.size_count();
+    length = header.size() + payload_size(chunk) + 6 * chunk.cells.size_count();
     const size_t offset = file_header_size + size_t(index) * entry_size;
     ArchiveWriter entry(directory, offset);
     put(entry, static_cast<uint64_t>(start));

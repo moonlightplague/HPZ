@@ -87,38 +87,56 @@ inline void encode_lorenzo(Chunk &chunk, Axes<const float> input, const uint32_t
 
 constexpr uint32_t max_residual = 2 * (INT16_MAX - INT16_MIN);
 
-__global__ void __launch_bounds__(superblock)
-decode_lorenzo_axis(StreamView stream, uint32_t n, VelocityParams params, int axis, float *output,
-                    uint32_t *error) {
-    using Scan = cub::BlockScan<int, superblock>;
-    __shared__ GolombShared shared;
+constexpr int delta_threads = 256;
+constexpr int delta_items = superblock / delta_threads;
+
+__global__ void __launch_bounds__(delta_threads, 4)
+decode_lorenzo_axis(StreamView stream, uint32_t n, const __grid_constant__ VelocityParams params,
+                    int axis, float *output, uint32_t *error) {
+    using Scan = cub::BlockScan<int, delta_threads>;
+    __shared__ GolombDecode<delta_threads> shared;
     __shared__ typename Scan::TempStorage scan;
-    const uint32_t i = blockIdx.x * superblock + threadIdx.x;
-    uint32_t residual;
-    if (!decode_block(stream, shared, residual) || __syncthreads_or(residual > max_residual)) {
-        if (threadIdx.x == 0)
+    const uint32_t base = blockIdx.x * superblock + threadIdx.x * delta_items;
+    uint32_t residual[delta_items];
+    if (!decode_items(stream, blockIdx.x * codes_per_superblock, superblock, shared, residual)) {
+        if (!threadIdx.x)
             atomicExch(error, 1u);
         return;
     }
 
-    int q;
-    Scan(scan).InclusiveSum(unzigzag(residual), q);
-    if (i < n) {
-        const float value = reconstruct_velocity(q, params.step[axis]);
-        if (q < INT16_MIN || q > INT16_MAX || q + params.offset[axis] < 0 ||
-            q + params.offset[axis] >= (1 << params.bits) ||
-            (params.step[axis] == 0 && q != 0) || !isfinite(value)) {
-            atomicExch(error, 1u);
-        } else {
-            output[i] = value;
-        }
+    int q[delta_items];
+    bool invalid = false;
+#pragma unroll
+    for (int j = 0; j < delta_items; ++j) {
+        invalid |= residual[j] > max_residual;
+        q[j] = residual[j] <= max_residual ? unzigzag(residual[j]) : 0;
+    }
+    Scan(scan).InclusiveSum(q, q);
+    float values[delta_items];
+#pragma unroll
+    for (int j = 0; j < delta_items; ++j) {
+        values[j] = reconstruct_velocity(q[j], params.step[axis]);
+        if (base + j < n)
+            invalid |= q[j] < INT16_MIN || q[j] > INT16_MAX ||
+                       uint32_t(q[j] + params.offset[axis]) >= (1u << params.bits) ||
+                       (params.step[axis] == 0 && q[j] != 0) || !isfinite(values[j]);
+    }
+    if (invalid) {
+        atomicExch(error, 1u);
+    } else if (base + delta_items <= n && reinterpret_cast<uintptr_t>(output) % alignof(float4) == 0) {
+        *reinterpret_cast<float4 *>(output + base) = make_float4(values[0], values[1], values[2], values[3]);
+    } else {
+#pragma unroll
+        for (int j = 0; j < delta_items; ++j)
+            if (base + j < n)
+                output[base + j] = values[j];
     }
 }
 
 inline void decode_lorenzo(const Chunk &chunk, Axes<float> output, uint32_t *error) {
     for (int axis = 0; axis < 3; ++axis) {
         const UploadedStream stream(chunk.residuals[axis]);
-        decode_lorenzo_axis<<<superblocks(chunk.n), superblock, 0, cuda_stream()>>>(stream.view(), chunk.n, chunk.velocity,
+        decode_lorenzo_axis<<<superblocks(chunk.n), delta_threads, 0, cuda_stream()>>>(stream.view(), chunk.n, chunk.velocity,
                                                                   axis, output.data[axis], error);
         cuda_check(cudaGetLastError());
     }

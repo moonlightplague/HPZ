@@ -28,11 +28,14 @@ deltas and run counts.
   plans K-scheme velocity slices except for 4,096-row tiles with 64-bit keys.
 - **HIGH** radix-sorts all particles in each chunk.
 
-For those 4,096-row K tiles, 512 threads rank eight keys each in six-bit
-radix passes. The rank and position stages share scratch space. A separate
-kernel plans velocity slices from the sorted keys, so the sorter does not
-need velocity scratch. If a value needs a lossless patch, the encoder
-retries with the row-tracking sort and still plans the slices separately.
+For 4,096-row K tiles with 64-bit keys, 512 threads rank eight keys each
+in six-bit radix passes. The rank and position stages share scratch space.
+The six-field GPU writer skips digits that are constant within a tile.
+Once the composite keys are sorted, it keeps only their 32-bit position
+parts in shared memory to encode runs. A second kernel generates velocity
+symbols once, chooses codes and writes slices from the same shared buffer.
+If any quantized value needs repair, the general encoder handles neighboring
+candidates and lossless exceptions.
 
 For 1,024-point positions-only tiles whose grid span and reciprocal steps
 fit in float, a CUDA block ranks four Morton keys per thread in six-bit
@@ -52,13 +55,25 @@ between consecutive Hilbert keys in a segment.
 
 The **L scheme** uses a truncated velocity key and Lorenzo residuals for wider
 composite keys. In this scheme the encoder carries row indices through the
-sort so it can gather the velocities in codec order.
+sort so it can gather the velocities in codec order. For eligible FAST
+Golomb grids the encoder zero-extends the position field to 63 bits in
+the v1 header. This leaves the highest Hilbert bit as the tie-breaker.
+That bit is the high bit of the offset X velocity. Rows sharing both
+the position cell and that bit retain input order. All three velocity
+components still use their full quantized precision.
+
+During sorting the encoder packs a 10- or 12-bit tile-local row number
+below the significant key bits. Stable radix passes skip the row number.
+A second kernel gathers each velocity axis, forms first differences and
+packs the result. A warp of 32 differences of signed 16-bit values has
+an exact 32-bit sum. Each slice has at most 17,408 bits, so its unary and
+low-bit lengths fit into two independent 16-bit halves of a prefix sum.
 
 ## Entropy coding
 
 The Golomb-family coder selects Rice, Exp-Golomb, or fixed-width coding
 for groups of up to 32 values. On Ampere and newer GPUs, code selection uses
-native warp reductions for 32-bit sums and maximum symbol width. The default
+native warp reductions for 32-bit sums and maximum symbol width. The optional
 Token mode also tries canonical Huffman coding on HIGH position streams and
 K velocity gaps. The encoder compares Token against the planned Golomb
 sizes, including selectors and word padding. When Token wins, the encoder
@@ -66,7 +81,15 @@ writes only the Token stream and skips copying Golomb metadata to the host.
 Gap tables are conditioned on segment length. The decoder uses the file
 metadata to select the representation for each stream.
 
-For FAST positions and Golomb-coded K slices, the GPU writes the selectors,
+The [joint device writer](../src/joint_archive.cuh) reserves bounded
+slots for each 1,024-row slice. Two device prefix scans locate the final
+streams. A small copy returns per-chunk totals and the retry flag.
+The CPU serializes v1 headers and the directory. CUDA kernels compact
+the slots into the final archive and compute each chunk's IEEE CRC32.
+No row IDs or slot padding appear in the archive.
+
+For the chunked host writer, FAST positions and Golomb-coded K slices
+use GPU output buffers. The GPU writes the selectors,
 size table and payload into one allocation per stream in file order. Up to
 three leading bytes align the payload. A single download skips those bytes
 and writes the stream directly into the archive.

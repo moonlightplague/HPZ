@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- Publish the full optimized six-field rerun with before-and-after GPU,
+  kernel and host throughput, quality checks and compression ratios.
+
+- Test the v1 Lorenzo tie order with collocated particles, distinct
+  velocities and a partial final tile using independent row verification.
+
+- Document automatic entropy selection, v1 ordering, GPU workspace
+  requirements and the unchanged six-field comparison protocol.
+
+- Select Golomb automatically for six-field FAST at tile size 4096 while
+  preserving explicit Token, HIGH and XYZ behavior. Reduce K decoder
+  scratch and directly reconstruct slices with no velocity gaps.
+
+- Skip constant radix digits, narrow sorted multiset cells and use a
+  32-bit warp selector and packed scan for Lorenzo residuals. Decode
+  four deltas per thread and avoid local copies of velocity parameters.
+
+- Pack six-field FAST Golomb archives and compute v1 checksums on the GPU.
+  Reuse device storage, combine velocity planning and writing, and carry
+  tile-local row indices in the Lorenzo sort. Test against chunked encoding.
+
+- Publish the 36 six-field measurements on full HACC, HM1 and EXAALT,
+  with compression ratios, PSNR, bound checks and host, GPU and active
+  kernel throughput. Verify the EXAALT rerun against the published data.
+
+- Add a six-field benchmark with row-preserving XnYGZip and GPZ adapters,
+  a shared velocity coder and per-field quality checks. Share the runner,
+  HM1 export, timing and reporting code with the XYZ suite.
+
 - Refresh the 36 device measurements, plot and report with the XYZ range
   scan excluded. Preserve a link to the previous timing definition.
 

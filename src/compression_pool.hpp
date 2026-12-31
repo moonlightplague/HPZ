@@ -50,7 +50,7 @@ inline uint64_t cli_pool_threshold(const Fields &fields, const Options &options)
     const bool single_worker = options.streams == 1 ||
                                (options.streams > 1 && fields.n <= options.chunk);
     const bool enable = single_worker && options.mode == Mode::Fast &&
-                        options.entropy == Entropy::Token && !options.positions_only && options.tile == 4096;
+                        options.entropy != Entropy::Golomb && !options.positions_only && options.tile == 4096;
     return enable ? recommended_pool_threshold(fields.n, options.chunk) : 0;
 }
 
