@@ -78,16 +78,27 @@ __device__ uint32_t warp_striped_first() {
 template<int Threads, bool Reload, int Items, class Scratch, class Key>
 __device__ void rank_tile(Scratch &tile, Key (&keys)[Items], int first_bit, int bits) {
     const uint32_t first = warp_striped_first<Items>();
-    if (!threadIdx.x)
+    // One shared mask for all passes. Only the warp leaders update it.
+    using Mask = std::conditional_t<sizeof(Key) == 4, unsigned, unsigned long long>;
+    __shared__ Mask varying;
+    if (!threadIdx.x) {
         tile.cells[0] = keys[0];
+        varying = 0;
+    }
     __syncthreads();
     Key diff = 0;
 #pragma unroll
     for (int j = 0; j < Items; ++j)
         diff |= keys[j] ^ tile.cells[0];
+    for (int delta = warp_size / 2; delta; delta /= 2)
+        diff |= __shfl_down_sync(full_warp, diff, delta);
+    if (threadIdx.x % warp_size == 0)
+        atomicOr(&varying, Mask(diff));
+    __syncthreads();
+    const Key active = varying;
     bool ranked = false;
     for (int bit = first_bit; bit < bits; bit += tile_radix) {
-        if (!__syncthreads_or(TileDigit{bit}.Digit(diff)))
+        if (!TileDigit{bit}.Digit(active))
             continue;
         int ranks[Items];
         TileRank<Threads>(tile.rank).RankKeys(keys, ranks, TileDigit{bit});
@@ -114,11 +125,15 @@ __device__ void rank_tile(Scratch &tile, Key (&keys)[Items], int first_bit, int 
 }
 
 template<class Key, int Tile, bool HasVelocity, int Threads>
-__device__ uint32_t tile_run_starts(TileRuns<Key, Tile, HasVelocity, Threads> &tile, uint32_t n, int shift) {
+__device__ uint32_t tile_run_starts(TileRuns<Key, Tile, HasVelocity, Threads> &tile, uint32_t n, int shift,
+                                    uint32_t *marked = nullptr) {
     const uint32_t lane = threadIdx.x % warp_size;
     for (int stripe = 0; stripe < Tile; stripe += Threads) {
         const uint32_t i = stripe + threadIdx.x;
         const bool start = i < n && (i == 0 || (tile.cells[i] >> shift) != (tile.cells[i - 1] >> shift));
+        // Reuse the cell comparison while the full sorted key is still shared.
+        if (marked && i < n)
+            marked[i] = (uint32_t(tile.cells[i]) & ((1u << shift) - 1)) | (start ? velocity_start : 0u);
         const uint32_t flags = __ballot_sync(full_warp, start);
         if (lane == 0)
             tile.position.masks[i / warp_size] = flags;
@@ -284,8 +299,10 @@ encode_tiles(Channels<const float> input, uint32_t n, Extent grid, PositionParam
     const int key_bits = position.bits + velocity.key_bits;
     if constexpr (Sort::separate_plan) {
         rank_tile<block_threads, false>(scratch.runs, keys, 0, key_bits);
-        for (uint32_t i = threadIdx.x; i < valid; i += block_threads)
-            sorted_keys[begin + i] = scratch.runs.cells[i];
+        if (sorted_keys) {
+            for (uint32_t i = threadIdx.x; i < valid; i += block_threads)
+                sorted_keys[begin + i] = scratch.runs.cells[i];
+        }
     } else {
         typename Sort::Exchange(scratch.exchange).StripedToBlocked(keys, keys);
         __syncthreads();
@@ -311,7 +328,8 @@ encode_tiles(Channels<const float> input, uint32_t n, Extent grid, PositionParam
         __syncthreads();
     }
 
-    const uint32_t runs = tile_run_starts(scratch.runs, valid, velocity.key_bits);
+    const uint32_t runs = tile_run_starts(scratch.runs, valid, velocity.key_bits,
+                                           plan.marked ? plan.marked + begin : nullptr);
     const uint32_t slots = (valid + superblock - 1) / superblock;
     const uint32_t slot = blockIdx.x * (Tile / superblock);
     for (uint32_t sb = 0; sb < slots; ++sb) {

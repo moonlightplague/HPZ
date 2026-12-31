@@ -177,13 +177,18 @@ Chunk encode_fast_chunk(Channels<const float> input, uint32_t n, Extent grid, Po
                         OutputPreparation *preparation = nullptr) {
     Chunk chunk = make_chunk(n, position, velocity);
     chunk.tile = tile;
-    DeviceBuffer<Key> keys(chunk.scheme == Scheme::Multiset ? n : 0);
+    const bool multiset = chunk.scheme == Scheme::Multiset;
+    // Keep full keys in shared memory for sorting. Only the velocity and one
+    // cell-start bit need to survive the tile, including on an exception retry.
+    const bool narrow = multiset && sizeof(Key) == 8 && velocity.key_bits < 32;
+    DeviceBuffer<Key> keys(multiset && !narrow ? n : 0);
+    DeviceBuffer<uint32_t> marked(narrow ? n : 0);
     // An empty plan lets encode_velocity_slices plan directly from the sorted keys.
     const bool separate = TileSort<Key, 4096, false, true>::separate_plan && tile == 4096;
     const uint32_t blocks = chunk.scheme == Scheme::Multiset && !separate ? superblocks(n) : 0;
     DeviceBuffer<uint8_t> velocity_codes(size_t(blocks) * velocity_plan_codes);
     DeviceBuffer<SliceLayout> velocity_layouts(blocks);
-    const VelocityPlans plan{velocity_codes.get(), velocity_layouts.get()};
+    const VelocityPlans plan{velocity_codes.get(), velocity_layouts.get(), marked.get()};
     std::optional<DeviceBuffer<uint32_t>> rows;
     std::optional<DeviceBuffer<uint8_t>> masks;
     auto row_ids = [&] { return rows ? rows->get() : nullptr; };
@@ -201,7 +206,11 @@ Chunk encode_fast_chunk(Channels<const float> input, uint32_t n, Extent grid, Po
         slots.compact(chunk);
     }
 
-    encode_velocity(chunk, keys.get(), input.group(3), row_ids(), entropy, plan, preparation);
+    if (narrow)
+        encode_velocity_slices<uint32_t, uint32_t, true>(chunk, marked.get(), plan,
+                                                         entropy == Entropy::Token, preparation);
+    else
+        encode_velocity(chunk, keys.get(), input.group(3), row_ids(), entropy, plan, preparation);
     if (status & needs_exceptions)
         chunk.exceptions = encode_exceptions(input, masks->get(), row_ids(), n);
     return chunk;
@@ -799,7 +808,8 @@ std::vector<uint8_t> compress_input(const Fields &fields, const Options &options
         auto file = begin_file(options, fields.n, chunks);
         // Join any outstanding checksum before destroying the archive on error.
         PendingChunkCrc pending_crc;
-        OutputPreparation output_preparation(file, chunks, workers == 1);
+        const bool streamed = !fields.on_device && options.mode == Mode::Fast && workers > 1;
+        OutputPreparation output_preparation(file, chunks, workers == 1 || streamed);
         auto make_input = [&](size_t index) {
             const uint64_t offset = uint64_t(index) * options.chunk;
             const uint32_t count = std::min<uint64_t>(options.chunk, fields.n - offset);
@@ -840,13 +850,17 @@ std::vector<uint8_t> compress_input(const Fields &fields, const Options &options
                 encode_chunk<uint32_t>(input.view(), n, grid, position, velocity, entropy, preparation) :
                 encode_chunk<uint64_t>(input.view(), n, grid, position, velocity, entropy, preparation);
         }, [&](size_t i, const Chunk &chunk) {
-            OutputPreparation *preparation = workers == 1 || i == 0 ? &output_preparation : nullptr;
+            OutputPreparation *preparation = streamed || workers == 1 || i == 0 ? &output_preparation : nullptr;
             append_chunk(file, static_cast<uint32_t>(i), chunks, chunk,
-                         prefetch || (host_pipeline && fields.on_device) ? &pending_crc : nullptr, preparation);
+                         streamed || prefetch || (host_pipeline && fields.on_device) ? &pending_crc : nullptr,
+                         preparation);
+            // Only the ordered consumer may extend the vector after chunk zero.
+            if (streamed && i + 1 < chunks && fields.n - (i + 1) * options.chunk >= options.chunk)
+                output_preparation.begin(static_cast<uint32_t>(i + 1));
             // Finish all input readers before the next iteration can reuse this slot.
             if (prefetch)
                 cuda_check(cudaStreamSynchronize(cuda_stream()));
-        }, std::move(first.stream));
+        }, std::move(first.stream), streamed);
         return file;
     };
 

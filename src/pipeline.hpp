@@ -15,7 +15,7 @@ namespace hpz::detail {
 // order to keep host buffering bounded even when chunks finish out of order.
 template<class Work, class Consume>
 void process_chunks(size_t count, int concurrency, int device, Work work, Consume consume,
-                    std::unique_ptr<ExecutionStream> first = {}) {
+                    std::unique_ptr<ExecutionStream> first = {}, bool retire_before_reuse = false) {
     using Result = std::invoke_result_t<Work, size_t>;
     const size_t slots = std::min<size_t>(count, concurrency);
     if (slots == 0)
@@ -58,9 +58,13 @@ void process_chunks(size_t count, int concurrency, int device, Work work, Consum
                 submit(i + slots);
         } else {
             auto result = pending[i % slots].get();
-            if (i + slots < count)
+            // A new host upload on this stream could delay the previous
+            // chunk's downloads and keep two generations of payloads alive.
+            if (!retire_before_reuse && i + slots < count)
                 submit(i + slots);
             consume(i, std::move(result));
+            if (retire_before_reuse && i + slots < count)
+                submit(i + slots);
         }
     }
 }

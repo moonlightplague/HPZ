@@ -186,6 +186,11 @@ void prepared_output() {
         check(expected.size() > (16u << 20), "Expected output large enough for background preparation");
         options.streams = 3;
         check(hpz::compress(fields, options) == expected, "Parallel output preparation changed archive");
+        if (mode == hpz::Mode::Fast) {
+            memory = Memory::Limited;
+            check(hpz::compress(fields, options) == expected, "Streamed output changed uneven chunks");
+            memory = Memory::Available;
+        }
 
         std::vector<float> decoded(6 * n);
         float *out[6];
@@ -253,6 +258,21 @@ static void caller_output() {
         throw std::runtime_error("Null archive buffer accepted");
     } catch (const std::invalid_argument &) {
     }
+    // Exercise full and marked velocity keys across partial tiles and long
+    // runs. The 30-bit key uses the marker, while a 33-bit key must stay wide.
+    memory = Memory::Limited;
+    for (auto entropy : {hpz::Entropy::Golomb, hpz::Entropy::Token}) {
+        options.entropy = entropy;
+        for (auto tile : {1024u, 2048u, 4096u}) {
+            options.tile = tile;
+            for (double eps : {6e-4, 3e-4}) {
+                options.eps_vel = eps;
+                const auto archive = hpz::compress(input, options);
+                hpz::decompress_verified(archive.data(), archive.size(), input, out);
+            }
+        }
+    }
+    memory = Memory::Available;
     const auto empty = hpz::compress({}, options);
     check(hpz::compress_into({}, options, buf.data(), buf.size()) == empty.size() &&
           std::equal(empty.begin(), empty.end(), buf.begin()), "Empty archive output");

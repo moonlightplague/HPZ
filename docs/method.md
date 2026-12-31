@@ -30,9 +30,11 @@ deltas and run counts.
 
 For 4,096-row K tiles with 64-bit keys, 512 threads rank eight keys each
 in six-bit radix passes. The rank and position stages share scratch space.
-The six-field GPU writer skips digits that are constant within a tile.
-Once the composite keys are sorted, it keeps only their 32-bit position
-parts in shared memory to encode runs. The GPU writer passes the next
+The rank stage reduces the differing key bits within each warp. Warp
+leaders combine them into one shared mask, so every pass can test for a
+constant digit without a separate block vote.
+After sorting, the joint GPU writer keeps only the 32-bit position
+parts in shared memory to encode runs. It passes the next
 kernel one 32-bit word per row, with a full Hilbert key of at most 30 bits
 and the cell-start flag in bit 31. Slice boundaries remain implicit.
 A second kernel generates the velocity symbols once, chooses codes and
@@ -56,6 +58,11 @@ slices for the first velocity of each segment and a gap slice for the remaining
 velocities. Residuals predict the first velocity from the previous segment's
 first velocity, starting at zero in each superblock. Gaps are differences
 between consecutive Hilbert keys in a segment.
+
+For chunked FAST K encoding with a 64-bit composite key and at most 30
+Hilbert bits, the tile writes only the Hilbert key and a cell-start flag
+in bit 31 to global memory. Both Golomb and Token remove that flag when
+computing gaps. Wider Hilbert keys keep the original composite key.
 
 The **L scheme** uses a truncated velocity key and Lorenzo residuals for wider
 composite keys. In this scheme the encoder carries row indices through the
@@ -102,6 +109,12 @@ use GPU output buffers. The GPU writes the selectors,
 size table and payload into one allocation per stream in file order. Up to
 three leading bytes align the payload. A single download skips those bytes
 and writes the stream directly into the archive.
+
+For multi-stream FAST host input, the ordered writer finishes a chunk's
+downloads before reusing its stream for another upload. Other slots can
+continue encoding. The writer overlaps the previous checksum with the
+next chunk and can initialize its output in the existing reserved space.
+A larger payload falls back to the normal growing writer.
 
 ## HPZ v1 record layouts
 
