@@ -72,23 +72,43 @@ __device__ uint32_t warp_striped_first() {
     return threadIdx.x / warp_size * (warp_size * Items) + threadIdx.x % warp_size;
 }
 
-template<class Key, int Tile, bool HasVelocity, int Threads, int Items>
-__device__ void rank_tile(TileRuns<Key, Tile, HasVelocity, Threads> &tile, Key (&keys)[Items], int bits) {
+// Rank warp-striped keys one digit at a time, least significant first.
+// Include the sentinel when looking for constant digits on a partial tile.
+// Joint kernels consume keys in registers. Position kernels read cells directly.
+template<int Threads, bool Reload, int Items, class Scratch, class Key>
+__device__ void rank_tile(Scratch &tile, Key (&keys)[Items], int first_bit, int bits) {
     const uint32_t first = warp_striped_first<Items>();
-    // Rank warp-striped keys a digit at a time, least significant first.
-    // The all-ones sentinel stays behind every real key, including ties.
-    for (int bit = 0; bit < bits; bit += tile_radix) {
+    if (!threadIdx.x)
+        tile.cells[0] = keys[0];
+    __syncthreads();
+    Key diff = 0;
+#pragma unroll
+    for (int j = 0; j < Items; ++j)
+        diff |= keys[j] ^ tile.cells[0];
+    bool ranked = false;
+    for (int bit = first_bit; bit < bits; bit += tile_radix) {
+        if (!__syncthreads_or(TileDigit{bit}.Digit(diff)))
+            continue;
         int ranks[Items];
         TileRank<Threads>(tile.rank).RankKeys(keys, ranks, TileDigit{bit});
 #pragma unroll
         for (int j = 0; j < Items; ++j)
             tile.cells[ranks[j]] = keys[j];
         __syncthreads();
-        if (bit + tile_radix >= bits)
-            break;
+        ranked = true;
+        if (!Reload && bit + tile_radix >= bits)
+            return;
 #pragma unroll
         for (int j = 0; j < Items; ++j)
             keys[j] = tile.cells[first + j * warp_size];
+    }
+    if constexpr (Reload) {
+        __syncthreads(); // The caller can now reuse the sort storage.
+    } else if (!ranked) {
+        // Only an entirely constant tile skipped every scatter.
+#pragma unroll
+        for (int j = 0; j < Items; ++j)
+            tile.cells[first + j * warp_size] = keys[j];
         __syncthreads();
     }
 }
@@ -182,7 +202,7 @@ __device__ void encode_tile_block(TileRuns<Key, Tile, HasVelocity, Threads> &til
     const uint32_t offset = threadIdx.x * tile_run_items;
     const uint32_t code_index = offset / warp_size;
     if (cells) {
-        uint64_t symbols[tile_run_items]{};
+        Key symbols[tile_run_items]{};
         int selectors[tile_run_items];
         const int code = code_index < codes ? tile.position.selectors[0][code_index] : raw_code;
 #pragma unroll
@@ -263,7 +283,7 @@ encode_tiles(Channels<const float> input, uint32_t n, Extent grid, PositionParam
 
     const int key_bits = position.bits + velocity.key_bits;
     if constexpr (Sort::separate_plan) {
-        rank_tile(scratch.runs, keys, key_bits);
+        rank_tile<block_threads, false>(scratch.runs, keys, 0, key_bits);
         for (uint32_t i = threadIdx.x; i < valid; i += block_threads)
             sorted_keys[begin + i] = scratch.runs.cells[i];
     } else {
@@ -401,7 +421,7 @@ encode_xyz(Channels<const float> input, uint32_t n, Extent grid, PositionParams 
         return;
     }
 
-    rank_tile(tile, keys, pos.bits);
+    rank_tile<xyz_threads, false>(tile, keys, 0, pos.bits);
     const uint32_t runs = tile_run_starts(tile, valid, 0);
     encode_tile_block(tile, 0, runs, blockIdx.x, output, 0);
 }

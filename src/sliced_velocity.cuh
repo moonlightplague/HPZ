@@ -50,6 +50,8 @@ T scan_slices(const T *slices, const DeviceBuffer<T> &offsets,
     return total;
 }
 
+// Joint tiles store a velocity key and one cell boundary bit per row.
+constexpr uint32_t velocity_start = 1u << 31;
 constexpr int slice_threads = 256;
 constexpr int slice_items = superblock / slice_threads;
 using SegmentScan = cub::BlockScan<int, slice_threads>;
@@ -61,7 +63,7 @@ struct VelocitySymbols {
     SegmentScan::TempStorage scan;
 };
 
-template<class Key, class Gap>
+template<bool Marked = false, class Key, class Gap>
 __device__ uint32_t make_velocity_symbols(const Key *keys, uint32_t valid, VelocityParams params,
                                           VelocitySymbols<Gap> &symbols) {
     const uint32_t begin = threadIdx.x * slice_items;
@@ -70,7 +72,11 @@ __device__ uint32_t make_velocity_symbols(const Key *keys, uint32_t valid, Veloc
 #pragma unroll
     for (int j = 0; j < slice_items; ++j) {
         const uint32_t i = begin + j;
-        first[j] = i < valid && (i == 0 || starts(i));
+        // Each slice starts a new segment, even inside a longer cell run.
+        if constexpr (Marked)
+            first[j] = i < valid && (i == 0 || (keys[i] & velocity_start));
+        else
+            first[j] = i < valid && (i == 0 || starts(i));
     }
     SegmentScan(symbols.scan).InclusiveSum(first, rank, segments);
 #pragma unroll
@@ -82,7 +88,10 @@ __device__ uint32_t make_velocity_symbols(const Key *keys, uint32_t valid, Veloc
             for (int axis = 0; axis < 3; ++axis)
                 symbols.first[axis][rank[j] - 1] = static_cast<uint32_t>(q.axes[axis] + 32768);
         } else if (i < valid) {
-            symbols.gaps[i - rank[j]] = keys[i] - keys[i - 1];
+            if constexpr (Marked)
+                symbols.gaps[i - rank[j]] = (keys[i] - keys[i - 1]) & ~velocity_start;
+            else
+                symbols.gaps[i - rank[j]] = keys[i] - keys[i - 1];
         }
     }
     __syncthreads();
@@ -124,10 +133,10 @@ struct VelocityPlanScratch {
     uint32_t bits[4][codes_per_superblock];
 };
 
-template<class Key, class Gap>
+template<bool Marked = false, class Key, class Gap>
 __device__ void plan_velocity_slice(const Key *keys, uint32_t valid, VelocityParams params,
                                      uint8_t *block_codes, SliceLayout &slice, VelocityPlanScratch<Gap> &scratch) {
-    const uint32_t segments = make_velocity_symbols(keys, valid, params, scratch.symbols);
+    const uint32_t segments = make_velocity_symbols<Marked>(keys, valid, params, scratch.symbols);
     const SliceCounts counts = slice_counts(valid, segments);
     if (threadIdx.x == 0)
         slice.counts = counts;

@@ -32,15 +32,19 @@ For 4,096-row K tiles with 64-bit keys, 512 threads rank eight keys each
 in six-bit radix passes. The rank and position stages share scratch space.
 The six-field GPU writer skips digits that are constant within a tile.
 Once the composite keys are sorted, it keeps only their 32-bit position
-parts in shared memory to encode runs. A second kernel generates velocity
-symbols once, chooses codes and writes slices from the same shared buffer.
+parts in shared memory to encode runs. The GPU writer passes the next
+kernel one 32-bit word per row, with a full Hilbert key of at most 30 bits
+and the cell-start flag in bit 31. Slice boundaries remain implicit.
+A second kernel generates the velocity symbols once, chooses codes and
+writes slices from the same shared buffer.
 If any quantized value needs repair, the general encoder handles neighboring
 candidates and lossless exceptions.
 
 For 1,024-point positions-only tiles whose grid span and reciprocal steps
 fit in float, a CUDA block ranks four Morton keys per thread in six-bit
-radix passes. It writes the sorted keys directly to
-the shared array used to find runs. The block checks the initial cell
+radix passes, skipping digits that are constant across all keys including
+padding. The final scatter leaves the sorted keys in shared memory for
+run detection. The block checks the initial cell
 against each coordinate bound. If any point needs a correction, HPZ retries
 the chunk with the general encoder, which tracks original rows and handles
 neighboring cells and lossless patches. Both paths use the same v1 layout.
@@ -68,6 +72,11 @@ A second kernel gathers each velocity axis, forms first differences and
 packs the result. A warp of 32 differences of signed 16-bit values has
 an exact 32-bit sum. Each slice has at most 17,408 bits, so its unary and
 low-bit lengths fit into two independent 16-bit halves of a prefix sum.
+
+The general Golomb writer also packs two 16-bit prefix sums for 32-bit
+symbols. In a 1,024-symbol slice, each symbol contributes at most 32 low
+bits and 49 unary bits. Zero contributions to a destination word require
+no atomic update. Wider symbols keep the 64-bit scan.
 
 ## Entropy coding
 

@@ -26,7 +26,32 @@ void joint_order(PositionParams &pos, VelocityParams &vel) {
     vel.shift = 3 * vel.bits - 1;
 }
 
-std::vector<uint8_t> joint_host_archive(const Fields &, const Options &);
+struct HostOutput {
+    std::vector<uint8_t> *owned;
+    uint8_t *dst;
+    size_t capacity;
+
+    uint8_t *prepare(size_t bytes) const {
+        if (owned) {
+            owned->resize(bytes);
+            return owned->data();
+        }
+        if (bytes > capacity)
+            throw std::length_error("HPZ output buffer too small");
+        return dst;
+    }
+
+    size_t finish(std::vector<uint8_t> file) const {
+        const auto bytes = file.size();
+        if (owned)
+            *owned = std::move(file);
+        else
+            std::copy_n(file.data(), bytes, prepare(bytes));
+        return bytes;
+    }
+};
+
+size_t joint_host_archive(const Fields &, const Options &, HostOutput);
 
 namespace {
 
@@ -900,13 +925,13 @@ static void validate_compression(const Fields &fields, const Options &options, d
         validate_inputs(fields, options.positions_only ? 3 : 6);
 }
 
-std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
+static size_t compress_impl(const Fields &fields, const Options &options, detail::HostOutput output) {
     using namespace detail;
     Extent domain;
     validate_compression(fields, options, domain);
     const uint64_t chunks = fields.n / options.chunk + (fields.n % options.chunk != 0);
     if (!fields.n)
-        return begin_file(options, 0, 0);
+        return output.finish(begin_file(options, 0, 0));
     const int channels = options.positions_only ? 3 : 6;
 
     const DeviceGuard device(options.device);
@@ -926,12 +951,12 @@ std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
             const StreamBinding binding(stream);
             const InputChunk input(fields, 0, static_cast<size_t>(fields.n), channels);
             if (joint_candidate(fields, options)) {
-                auto file = joint_host_archive(input.device_fields(fields.n), options);
-                if (!file.empty())
-                    return file;
+                const auto bytes = joint_host_archive(input.device_fields(fields.n), options, output);
+                if (bytes)
+                    return bytes;
             }
-            return compress_input(input.device_fields(fields.n), options, domain, chunk_count,
-                                  channels, host_pipeline, plan);
+            return output.finish(compress_input(input.device_fields(fields.n), options, domain, chunk_count,
+                                                channels, host_pipeline, plan));
         } catch (const CudaError &error) {
             if (error.code != cudaErrorMemoryAllocation)
                 throw;
@@ -939,8 +964,20 @@ std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
             cudaGetLastError();
         }
     }
-    return compress_input(fields, options, domain, chunk_count, channels, host_pipeline,
-                          plan == HostPlan::Split ? plan : HostPlan::Stream);
+    return output.finish(compress_input(fields, options, domain, chunk_count, channels, host_pipeline,
+                                        plan == HostPlan::Split ? plan : HostPlan::Stream));
+}
+
+std::vector<uint8_t> compress(const Fields &fields, const Options &options) {
+    std::vector<uint8_t> file;
+    compress_impl(fields, options, {&file, nullptr, 0});
+    return file;
+}
+
+size_t compress_into(const Fields &fields, const Options &options, uint8_t *dst, size_t capacity) {
+    if (!dst)
+        throw std::invalid_argument("HPZ output buffer must not be null");
+    return compress_impl(fields, options, {nullptr, dst, capacity});
 }
 
 void decompress(const uint8_t *buf, size_t len, float *out[6], bool out_on_device) {

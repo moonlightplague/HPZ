@@ -20,6 +20,8 @@ std::atomic<size_t> uploaded{}, copies{};
 std::atomic<bool> fail_next{};
 std::atomic<unsigned> range_reads{}, chunk_allocations{};
 unsigned fail_chunk{};
+uint8_t *archive_dst{};
+size_t archive_download{};
 constexpr uint32_t chunk = 1u << 20;
 
 void check(bool ok, const char *message) {
@@ -32,6 +34,8 @@ void check(bool ok, const char *message) {
 extern "C" cudaError_t __real_cudaMemcpyAsync(void *, const void *, size_t, cudaMemcpyKind, cudaStream_t);
 extern "C" cudaError_t __wrap_cudaMemcpyAsync(void *dst, const void *src, size_t bytes,
                                               cudaMemcpyKind kind, cudaStream_t stream) {
+    if (kind == cudaMemcpyDeviceToHost && dst == archive_dst)
+        archive_download = bytes;
     const auto address = reinterpret_cast<uintptr_t>(src);
     if (kind == cudaMemcpyHostToDevice && address >= input_begin && address < input_end) {
         uploaded += bytes;
@@ -205,11 +209,61 @@ void prepared_output() {
     check(!hpz::compress(fields, options).empty(), "Compression failed after rejected input");
 }
 
+static void caller_output() {
+    // One long cell crosses three slice boundaries, followed by a short
+    // final tile. Include nonzero gaps immediately after segment starts.
+    constexpr size_t n = 4096 + 37;
+    std::vector<float> x(n, 0.f), v(n);
+    for (size_t i = 0; i < n; ++i)
+        v[i] = float(int(i * 17 % 997) - 498);
+    x.back() = 1.f;
+    const hpz::Fields input{x.data(), x.data(), x.data(), v.data(), v.data(), v.data(), n};
+    hpz::Options options;
+    options.eps_vel = 6e-4; // 30-bit Hilbert key
+    memory = Memory::Available;
+    const auto expected = hpz::compress(input, options);
+    std::vector<float> decoded(6 * n);
+    float *out[6];
+    for (unsigned axis = 0; axis < 6; ++axis)
+        out[axis] = decoded.data() + axis * n;
+    hpz::decompress_verified(expected.data(), expected.size(), input, out);
+    std::vector<uint8_t> buf(expected.size() + 1, 0xa5);
+    archive_dst = buf.data();
+    try {
+        hpz::compress_into(input, options, archive_dst, expected.size() - 1);
+        throw std::runtime_error("Short archive buffer accepted");
+    } catch (const std::length_error &) {
+        check(std::all_of(buf.begin(), buf.end(), [](uint8_t b) { return b == 0xa5; }),
+              "Short archive buffer modified");
+    }
+    for (auto mode : {Memory::Available, Memory::Limited}) {
+        memory = mode;
+        archive_download = 0;
+        std::fill(buf.begin(), buf.end(), 0xa5);
+        const auto bytes = hpz::compress_into(input, options, archive_dst, expected.size());
+        check(bytes == expected.size() && std::equal(expected.begin(), expected.end(), buf.begin()) &&
+              buf.back() == 0xa5, "Caller output differs from owned archive");
+        if (mode == Memory::Available)
+            check(archive_download == bytes, "Missing direct archive download");
+    }
+    archive_dst = nullptr;
+    memory = Memory::Available;
+    try {
+        hpz::compress_into(input, options, nullptr, expected.size());
+        throw std::runtime_error("Null archive buffer accepted");
+    } catch (const std::invalid_argument &) {
+    }
+    const auto empty = hpz::compress({}, options);
+    check(hpz::compress_into({}, options, buf.data(), buf.size()) == empty.size() &&
+          std::equal(empty.begin(), empty.end(), buf.begin()), "Empty archive output");
+}
+
 int main() {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
         return 77;
     try {
+        caller_output();
         split_ranges();
         split_xyz();
         prepared_output();

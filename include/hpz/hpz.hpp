@@ -50,6 +50,11 @@ struct Fields {
 // Select Mode::High to sort each chunk as a whole.
 std::vector<uint8_t> compress(const Fields &fields, const Options &options);
 
+// Synchronous compression into caller-owned host memory (ordinary or pinned).
+// Returns the exact byte count. Throws std::length_error before writing if
+// capacity is insufficient. The destination must not overlap the input.
+size_t compress_into(const Fields &fields, const Options &options, uint8_t *dst, size_t capacity);
+
 // Borrowed device storage, valid until the compressor is reused or destroyed.
 struct DeviceArchive {
     const uint8_t *data;

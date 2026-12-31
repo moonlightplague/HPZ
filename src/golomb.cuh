@@ -4,6 +4,7 @@
 
 #include <cub/block/block_scan.cuh>
 #include <cuda_runtime.h>
+#include <type_traits>
 
 namespace hpz::detail {
 
@@ -163,7 +164,14 @@ __device__ inline uint64_t read_bits(const uint32_t *words, uint32_t pos, int wi
 }
 
 template<int Items>
-using WriteScan = cub::BlockScan<unsigned long long, superblock / Items>;
+struct WriteScan {
+    using Narrow = cub::BlockScan<uint32_t, superblock / Items>;
+    using Wide = cub::BlockScan<unsigned long long, superblock / Items>;
+    union TempStorage {
+        typename Narrow::TempStorage narrow;
+        typename Wide::TempStorage wide;
+    };
+};
 
 template<class T, int Items>
 __device__ void write_items(const T (&values)[Items], const int (&codes)[Items],
@@ -175,8 +183,15 @@ __device__ void write_items(const T (&values)[Items], const int (&codes)[Items],
     for (uint32_t j = threadIdx.x; j < size; j += block_size)
         words[j] = 0;
 
-    unsigned long long lengths[Items], offsets[Items], total;
-    uint64_t lows[Items];
+    // A narrow slice uses at most 32 low bits and max(49, 33) unary
+    // bits per symbol. Neither prefix can carry into the other half.
+    static_assert(superblock * (max_rice_zeros + 1) < 65536 && superblock * 33 < 65536);
+    constexpr bool narrow = sizeof(T) <= 4;
+    using Packed = std::conditional_t<narrow, uint32_t, unsigned long long>;
+    constexpr int half = narrow ? 16 : 32;
+    constexpr uint32_t mask = narrow ? 0xffffu : 0xffffffffu;
+    Packed lengths[Items], offsets[Items], total;
+    T lows[Items];
 #pragma unroll
     for (int j = 0; j < Items; ++j) {
         const int code = codes[j];
@@ -194,24 +209,43 @@ __device__ void write_items(const T (&values)[Items], const int (&codes)[Items],
             width = bit_length(low) - 1;
             unary = width + 1 - k;
         }
-        lows[j] = low;
-        lengths[j] = (static_cast<unsigned long long>(unary) << 32) | width;
+        // Exp-Golomb may carry into bit 32. Drop it only after finding width.
+        lows[j] = static_cast<T>(low);
+        lengths[j] = (Packed(unary) << half) | width;
     }
+    using Scan = cub::BlockScan<Packed, block_size>;
+    auto &storage = [&]() -> typename Scan::TempStorage & {
+        if constexpr (narrow)
+            return scan.narrow;
+        else
+            return scan.wide;
+    }();
     if constexpr (Items == 1)
-        WriteScan<Items>(scan).ExclusiveSum(lengths[0], offsets[0], total);
+        Scan(storage).ExclusiveSum(lengths[0], offsets[0], total);
     else
-        WriteScan<Items>(scan).ExclusiveSum(lengths, offsets, total);
+        Scan(storage).ExclusiveSum(lengths, offsets, total);
     __syncthreads();
 
 #pragma unroll
     for (int j = 0; j < Items; ++j) {
-        const uint32_t unary = lengths[j] >> 32;
+        const uint32_t unary = lengths[j] >> half;
         if (unary != 0) {
-            const uint32_t pos = (offsets[j] >> 32) + unary - 1;
+            const uint32_t pos = (offsets[j] >> half) + unary - 1;
             atomicOr(&words[pos / 32], 1u << (pos & 31));
         }
-        write_bits(words, static_cast<uint32_t>(total >> 32) + static_cast<uint32_t>(offsets[j]),
-                   lows[j], static_cast<uint32_t>(lengths[j]));
+        const uint32_t pos = (total >> half) + (offsets[j] & mask);
+        const uint32_t width = lengths[j] & mask;
+        if constexpr (narrow) {
+            // At most two destination words. Skip zero contributions.
+            const uint32_t low = lows[j] & uint32_t((1ull << width) - 1);
+            const uint32_t shift = pos & 31;
+            if (low << shift)
+                atomicOr(&words[pos / 32], low << shift);
+            if (shift && (low >> (32 - shift)))
+                atomicOr(&words[pos / 32 + 1], low >> (32 - shift));
+        } else {
+            write_bits(words, pos, lows[j], width);
+        }
     }
     __syncthreads();
 

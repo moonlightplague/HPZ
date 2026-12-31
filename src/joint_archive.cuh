@@ -41,7 +41,7 @@ __global__ void pack_velocities(VelocitySlots src, const SliceLayout *offsets,
 struct JointWorkspace {
     std::unique_ptr<PositionSlots> tiles;
     uint32_t rows{}, bits{}, tile{};
-    Storage<uint64_t> order;
+    Storage<uint32_t> order;
     Storage<uint8_t> codes, temp;
     Storage<uint32_t> words, partials;
     Storage<TileLayout> positions;
@@ -67,7 +67,7 @@ struct JointWorkspace {
     template<int Tile, int Threads>
     void lorenzo(Channels<const float> input, Chunk &chunk, VelocitySlots out, uint32_t *status) {
         const auto n = chunk.n;
-        auto *ids = reinterpret_cast<uint16_t *>(order.reserve((n + 3) / 4));
+        auto *ids = reinterpret_cast<uint16_t *>(order.reserve((n + 1) / 2));
         constexpr int bytes = sizeof(TileRuns<uint64_t, Tile, false, Threads>);
         if constexpr (bytes > 48 * 1024)
             cuda_check(cudaFuncSetAttribute(encode_lorenzo_tiles<Tile, Threads>,
@@ -84,7 +84,7 @@ struct JointWorkspace {
         const auto pos = make_position_params(grid, field_bounds(grid, 0, options.eb_mode, options.eps_pos));
         const auto vel = make_velocity_params(grid, field_bounds(grid, 3, options.eb_mode, options.eps_vel), pos.bits);
         const bool multiset = !vel.shift;
-        if (multiset && (vel.key_bits > 32 || options.tile != 4096))
+        if (multiset && (vel.key_bits >= 32 || options.tile != 4096))
             return {};
         if (pos.bits > (multiset ? 32 : 51) || !regular_grid(pos, grid))
             return {};
@@ -217,16 +217,16 @@ struct JointWorkspace {
     }
 };
 
-std::vector<uint8_t> joint_host_archive(const Fields &fields, const Options &options) {
+size_t joint_host_archive(const Fields &fields, const Options &options, HostOutput result) {
     DeviceBuffer<uint32_t> range(12);
     DeviceBuffer<CrcShift> powers(crc_shifts().size());
     powers.upload(crc_shifts().data(), crc_shifts().size());
     Storage<uint8_t> output;
     JointWorkspace workspace;
     const auto archive = workspace.encode(fields, options, range.get(), output, powers.get());
-    std::vector<uint8_t> result(archive.size);
-    cuda_transfer(result.data(), archive.data, archive.size, cudaMemcpyDeviceToHost);
-    return result;
+    if (archive.size)
+        cuda_transfer(result.prepare(archive.size), archive.data, archive.size, cudaMemcpyDeviceToHost);
+    return archive.size;
 }
 
 } // namespace hpz::detail

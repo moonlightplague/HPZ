@@ -63,6 +63,19 @@ select the GPU. HPZ retries with one stream if a parallel CUDA allocation fails.
 HPZ transfers fields directly between caller buffers and the GPU.
 Pinned host arrays allow asynchronous transfers.
 
+### Reusing host output memory
+
+Call `hpz::compress_into(fields, options, dst, capacity)` with a non-null,
+non-overlapping host buffer. It returns the number of archive bytes written.
+A short buffer raises `std::length_error` without writing any bytes. When
+the output size is unknown, `hpz::compress` still returns an owning vector.
+
+For resident six-field FAST inputs eligible for joint device packing, HPZ
+downloads the archive straight into the supplied buffer. Reuse a pinned
+buffer across calls to avoid allocating and initializing a new host vector.
+Other paths build the usual archive and copy it into the supplied buffer.
+The caller owns the buffer and can reuse it after the synchronous call.
+
 ### CUDA memory pool reuse
 
 For six-field FAST compression with Auto or Token, 4096-particle tiles and one
@@ -181,7 +194,7 @@ with finite float32 spans and reciprocal steps.
 
 | Scheme | Tile size | Key widths |
 | --- | --- | --- |
-| K | 4096 | Up to 32 bits each for position and velocity |
+| K | 4096 | Up to 32 position bits and 30 velocity bits (three equal-width axes) |
 | L | 1024 or 4096 | Up to 51 significant position bits |
 
 Empty inputs, unsupported settings and retries for out-of-bound first

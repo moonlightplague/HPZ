@@ -21,7 +21,7 @@ struct VelocitySlots {
 };
 
 __global__ void __launch_bounds__(slice_threads, 3)
-encode_multiset_slots(const uint64_t *keys, uint32_t n, VelocityParams params, VelocitySlots out) {
+encode_multiset_slots(const uint32_t *keys, uint32_t n, VelocityParams params, VelocitySlots out) {
     __shared__ VelocityPlanScratch<uint32_t> scratch;
     __shared__ uint8_t codes[velocity_plan_codes];
     __shared__ SliceLayout layout;
@@ -29,7 +29,7 @@ encode_multiset_slots(const uint64_t *keys, uint32_t n, VelocityParams params, V
     __shared__ WriteScan<slice_items>::TempStorage scan;
     const uint32_t slot = blockIdx.x, start = slot * superblock;
     const uint32_t valid = min(uint32_t(superblock), n - start);
-    plan_velocity_slice(keys + start, valid, params, codes, layout, scratch);
+    plan_velocity_slice<true>(keys + start, valid, params, codes, layout, scratch);
     if (!threadIdx.x)
         out.layouts[slot] = layout;
     for (int a = 0; a < 4; ++a) {
@@ -38,35 +38,6 @@ encode_multiset_slots(const uint64_t *keys, uint32_t n, VelocityParams params, V
         write_velocity_slice(symbols, a == 3 ? valid - count : count, codes + a * codes_per_superblock,
                              out.selectors(slot, a), 0, out.payload(slot, a), 0, layout.words[a], words, scan);
     }
-}
-
-// Skip radix digits that are constant across a tile. Keep the sentinel
-// in the comparison for a partial tile so padding remains last.
-template<int Threads, int Items, class Scratch>
-__device__ void rank_joint(Scratch &tile, uint64_t (&keys)[Items], int first_bit, int bits) {
-    const uint32_t first = warp_striped_first<Items>();
-    __shared__ uint64_t reference;
-    if (!threadIdx.x)
-        reference = keys[0];
-    __syncthreads();
-    uint64_t diff = 0;
-#pragma unroll
-    for (int j = 0; j < Items; ++j)
-        diff |= keys[j] ^ reference;
-    for (int bit = first_bit; bit < bits; bit += tile_radix) {
-        if (!__syncthreads_or(TileDigit{bit}.Digit(diff)))
-            continue;
-        int ranks[Items];
-        TileRank<Threads>(tile.rank).RankKeys(keys, ranks, TileDigit{bit});
-#pragma unroll
-        for (int j = 0; j < Items; ++j)
-            tile.cells[ranks[j]] = keys[j];
-        __syncthreads();
-#pragma unroll
-        for (int j = 0; j < Items; ++j)
-            keys[j] = tile.cells[first + j * warp_size];
-    }
-    __syncthreads();
 }
 
 __device__ inline uint32_t joint_cell(float v, PositionParams pos, int a, bool &ok) {
@@ -95,7 +66,7 @@ union MultisetTile {
 
 __global__ void __launch_bounds__(512, 2)
 encode_multiset_tiles(Channels<const float> input, uint32_t n, PositionParams pos, VelocityParams vel,
-                      TileSlots output, uint64_t *sorted, uint32_t *status) {
+                      TileSlots output, uint32_t *sorted, uint32_t *status) {
     __shared__ MultisetTile tile;
     const uint32_t begin = blockIdx.x * 4096;
     const uint32_t valid = min(4096u, n - begin);
@@ -120,16 +91,24 @@ encode_multiset_tiles(Channels<const float> input, uint32_t n, PositionParams po
     }
     if (!ok)
         atomicOr(status, needs_exceptions);
-    rank_joint<512>(tile.sort, keys, 0, pos.bits + vel.key_bits);
+    rank_tile<512, true>(tile.sort, keys, 0, pos.bits + vel.key_bits);
 #pragma unroll
     for (int j = 0; j < 8; ++j) {
         const uint32_t i = first + j * warp_size;
-        if (i < valid)
-            sorted[begin + i] = keys[j];
         tile.runs.cells[i] = keys[j] >> vel.key_bits;
     }
     __syncthreads();
     const uint32_t runs = tile_run_starts(tile.runs, valid, 0);
+    // Reuse the run masks. The position bits need not leave shared memory.
+    const uint32_t mask = (1u << vel.key_bits) - 1;
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const uint32_t i = first + j * warp_size;
+        if (i < valid) {
+            const auto start = (tile.runs.position.masks[i / warp_size] >> (i % warp_size)) & 1u;
+            sorted[begin + i] = (uint32_t(keys[j]) & mask) | (start ? velocity_start : 0u);
+        }
+    }
     for (uint32_t i = 0; i < valid; i += superblock) {
         const auto slot = (begin + i) / superblock;
         if (i < runs)
@@ -172,7 +151,7 @@ encode_lorenzo_tiles(Channels<const float> input, uint32_t n, PositionParams pos
     }
     if (!ok)
         atomicOr(status, needs_exceptions);
-    rank_joint<Threads>(tile, keys, row_bits, pos.bits + shift);
+    rank_tile<Threads, true>(tile, keys, row_bits, pos.bits + shift);
 #pragma unroll
     for (int j = 0; j < items; ++j) {
         const uint32_t i = first + j * warp_size;
