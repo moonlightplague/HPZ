@@ -388,7 +388,7 @@ struct AddQuantizedVelocity {
 
 template<class Gap>
 __global__ void __launch_bounds__(slice_threads, 3)
-decode_velocity_slices(VelocityStreamViews streams, RunStarts starts, uint32_t n,
+decode_velocity_slices(const __grid_constant__ VelocityStreamViews streams, RunStarts starts, uint32_t n,
                        VelocityParams params, const SliceCounts *offsets, Axes<float> output,
                        uint32_t *error, const Gap *token_gaps) {
     using ResidualScan = cub::BlockScan<QuantizedVelocity, slice_threads>;
@@ -397,7 +397,7 @@ decode_velocity_slices(VelocityStreamViews streams, RunStarts starts, uint32_t n
     __shared__ typename ResidualScan::TempStorage residual_scan;
     __shared__ typename WideScan::TempStorage gap_scan;
     __shared__ uint32_t flags[codes_per_superblock], first_rank[codes_per_superblock];
-    __shared__ uint64_t first_keys[superblock], gap_bases[superblock];
+    __shared__ uint64_t key_bases[superblock];
     __shared__ Gap gaps[superblock];
 
     const uint32_t sb = blockIdx.x;
@@ -433,6 +433,7 @@ decode_velocity_slices(VelocityStreamViews streams, RunStarts starts, uint32_t n
 
     QuantizedVelocity q[slice_items];
     bool invalid = false;
+#pragma unroll
     for (int axis = 0; axis < 3; ++axis) {
         uint32_t delta[slice_items];
         if (!decode_items(streams.residual[axis], offsets[sb].first_codes, segments, golomb, delta)) {
@@ -447,6 +448,22 @@ decode_velocity_slices(VelocityStreamViews streams, RunStarts starts, uint32_t n
         }
     }
     ResidualScan(residual_scan).InclusiveScan(q, q, AddQuantizedVelocity{});
+    // A slice with one segment per particle already holds the complete
+    // velocities. Check the empty gap payload before bypassing Hilbert.
+    if (!gap_count) {
+        invalid |= !token_gaps && streams.gaps.offsets[sb + 1] != streams.gaps.offsets[sb];
+#pragma unroll
+        for (int j = 0; j < slice_items; ++j) {
+            if (begin + j < valid) {
+                invalid |= !valid_velocity(q[j], params);
+                for (int a = 0; a < 3; ++a)
+                    output.data[a][base + begin + j] = reconstruct_velocity(q[j].axes[a], params.step[a]);
+            }
+        }
+        if (invalid)
+            atomicExch(error, 1u);
+        return;
+    }
 #pragma unroll
     for (int j = 0; j < slice_items; ++j) {
         const uint32_t i = begin + j;
@@ -454,7 +471,7 @@ decode_velocity_slices(VelocityStreamViews streams, RunStarts starts, uint32_t n
             if (!valid_velocity(q[j], params))
                 invalid = true;
             else
-                first_keys[i] = velocity_key(q[j], params);
+                key_bases[i] = velocity_key(q[j], params);
         }
     }
     if (__syncthreads_or(invalid)) {
@@ -495,8 +512,10 @@ decode_velocity_slices(VelocityStreamViews streams, RunStarts starts, uint32_t n
     WideScan(gap_scan).InclusiveSum(local_gap, cumulative);
 #pragma unroll
     for (int j = 0; j < slice_items; ++j) {
+        // Removing the prefix here makes one shared array sufficient.
+        // Unsigned wrap cancels when the cumulative gap is added back.
         if (first[j])
-            gap_bases[rank[j] - 1] = cumulative[j];
+            key_bases[rank[j] - 1] -= cumulative[j];
     }
     __syncthreads();
 
@@ -505,7 +524,7 @@ decode_velocity_slices(VelocityStreamViews streams, RunStarts starts, uint32_t n
     for (int j = 0; j < slice_items; ++j) {
         if (begin + j < valid) {
             const int segment = rank[j] - 1;
-            const uint64_t key = first_keys[segment] + (cumulative[j] - gap_bases[segment]);
+            const uint64_t key = key_bases[segment] + cumulative[j];
             const auto velocity = velocity_from_key(key, params);
             invalid |= key > mask;
 #pragma unroll

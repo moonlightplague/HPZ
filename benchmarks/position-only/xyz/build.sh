@@ -35,7 +35,7 @@ PY
 
 # Correct the 3-D decoder's prefix-sum bounds in a build-local copy.
 patch --batch --fuzz=0 -o "$out/cudaWarpCompress.cu" "$gpz/src/cudaWarpCompress.cu" \
-    < benchmarks/xyz/gpz-decoder.patch
+    < benchmarks/position-only/xyz/gpz-decoder.patch
 "$nvcc" -O3 -std=c++17 -arch="sm_$arch" --maxrregcount=168 -I"$gpz/include" \
     -c "$out/cudaWarpCompress.cu" -o "$out/cudaWarpCompress.o"
 for unit in utils CudaTimer; do
@@ -48,5 +48,5 @@ if [[ -n "$crc_lib" ]]; then
     libs+=("$crc_lib")
 fi
 "$nvcc" -O3 -std=c++20 -arch="sm_$arch" -Xcompiler -fopenmp --cudart shared \
-    -Iinclude -I"$out" -I"$xny/bench" -I"$gpz/include" benchmarks/xyz/measure.cu \
+    -Iinclude -I"$out" -I"$xny/bench" -I"$gpz/include" benchmarks/position-only/xyz/measure.cu \
     "$out"/{cudaWarpCompress,utils,CudaTimer}.o "$out/libhpz.a" "${libs[@]}" -o "$out/measure"

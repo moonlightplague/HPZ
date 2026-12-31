@@ -1,7 +1,7 @@
 // Full-snapshot XYZ compression, including input preparation and host transfers.
 #include "hpz/hpz.hpp"
-#include "../../src/cuda_util.cuh"
-#include "../../src/extent.hpp"
+#include "../../../src/cuda_util.cuh"
+#include "../../../src/extent.hpp"
 #include "cudaWarpCompress.cuh"
 #include "check.cuh"  // Generated from the upstream XnYGZip verifier by build.sh.
 

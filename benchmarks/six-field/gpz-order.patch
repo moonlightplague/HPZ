@@ -1,0 +1,35 @@
+--- a/cudaWarpCompress.cu
++++ b/cudaWarpCompress.cu
+@@ -26,6 +26,13 @@
+
+ CudaWarpCompress::~CudaWarpCompress()
+ = default;
++
++// The benchmark uses segments up to 64 (18 residual bits). Carry a
++// 10-bit tile index in the upper bits of the existing sort value.
++__device__ uint16_t *gpz_order;
++cudaError_t set_gpz_order(uint16_t *ptr) {
++    return cudaMemcpyToSymbol(gpz_order, &ptr, sizeof(ptr));
++}
+
+ namespace WarpCompressor {
+
+@@ -194,7 +201,7 @@
+
+
+             local_block_ids[i] = valid ? block_id : UINT_MAX;
+-            local_rel_pos[i] = valid ? relative_pos : UINT_MAX;
++            local_rel_pos[i] = valid ? (relative_pos | ((i * CHUNK_SIZE + tid) << 22)) : UINT_MAX;
+
+
+             int32_t block_id_bits = valid ? getEffectiveBits(block_id) : 1;
+@@ -409,7 +416,9 @@
+
+         // save relative position
+         for (uint32_t i = 0; i < CHUNK_SIZE; ++i) {
+-            smem.b_rel_pos[tid][i] = local_rel_pos[i];
++            smem.b_rel_pos[tid][i] = local_rel_pos[i] & ((1u << 22) - 1);
++            const uint64_t row = warp_base_start_idx + tid * CHUNK_SIZE + i;
++            if (row < coordinate_num) gpz_order[row] = local_rel_pos[i] >> 22;
+         }
+         __syncthreads();

@@ -23,8 +23,11 @@ build/hpz -d -i positions.hpz -o decoded-positions
 
 ## Compression modes
 
-Compression defaults to FAST with Token entropy. Use `--fast` to select
-FAST explicitly. The default tile size is 4096 particles, and `--tile 1024`,
+Compression defaults to FAST. With `Options::entropy = hpz::Entropy::Auto`
+or no CLI entropy flag, HPZ selects Golomb for six-field FAST at tile
+size 4096. HIGH, positions-only and other tile sizes retain Token.
+Set `--entropy token` to reproduce the previous six-field encoder.
+The default tile size is 4096 particles, and `--tile 1024`,
 `--tile 2048` and `--tile 4096` select supported sizes. FAST decoding and
 `-v` verification use the stored tile order.
 
@@ -62,7 +65,7 @@ Pinned host arrays allow asynchronous transfers.
 
 ### CUDA memory pool reuse
 
-For six-field FAST Token compression with 4096-particle tiles and one
+For six-field FAST compression with Auto or Token, 4096-particle tiles and one
 effective worker, the CLI raises the CUDA memory pool release threshold
 during compression and restores the previous value on exit from the call.
 This applies with `--streams 1` and when the input fits in a single chunk.
@@ -96,7 +99,7 @@ HPZ scans the required fields on the CPU before streaming the chunks.
 Large host scans partition rows across up to 16 workers. GCC builds on x86-64
 with glibc can select an AVX2 scan at runtime on supported processors.
 
-With `--fast --entropy token -m rel --tile 4096 --streams 1`
+With `--fast -m rel --tile 4096 --streams 1`, Auto or Token entropy
 and a split range scan, HPZ prefetches the next chunk
 during encoding and overlaps CRC32 with the next chunk's encoding. The
 prefetch buffer needs up to 24 bytes per configured chunk particle.
@@ -133,7 +136,7 @@ or pass the stream count to the decode overloads.
 
 ### Device input and device archive
 
-Use `hpz::DeviceCompressor` to keep the full XYZ input and the final HPZ v1
+Use `hpz::DeviceCompressor` to keep the full XYZ or six-field input and the final HPZ v1
 archive on the selected GPU. Synchronize any producer streams before calling
 the compressor. The call returns when all output bytes are ready for download.
 
@@ -160,8 +163,33 @@ the host boundary. Allow memory for the input, full-snapshot tile slots,
 scan scratch and the complete archive. The device path uses the default
 stream and preserves the configured chunk boundaries in the file.
 
-The optimized path covers FAST XYZ with up to 2,147,483,647 points,
-tile-aligned chunk sizes and no explicit domain. Empty input, other modes,
-six-field input, and retries for exceptional coordinates use the existing
-host archive writer followed by a device upload. These calls have the same
-device output contract and can be slower.
+For six fields, provide all six device pointers and use the default FAST
+configuration. Each axis has its own range. Set both relative bounds.
+
+```cpp
+hpz::Fields fields{dx, dy, dz, dvx, dvy, dvz, n, true};
+hpz::Options options;
+options.eps_pos = options.eps_vel = 1e-3;
+hpz::DeviceCompressor compressor;
+auto archive = compressor.compress(fields, options);
+```
+
+Device packing requires FAST, at most 2,147,483,647 particles, tile-aligned
+chunk sizes and no explicit domain. XYZ supports all three tile sizes.
+Six-field Golomb supports the following [grids](method.md#sorting-and-coding)
+with finite float32 spans and reciprocal steps.
+
+| Scheme | Tile size | Key widths |
+| --- | --- | --- |
+| K | 4096 | Up to 32 bits each for position and velocity |
+| L | 1024 or 4096 | Up to 51 significant position bits |
+
+Empty inputs, unsupported settings and retries for out-of-bound first
+quantization candidates use the host archive writer followed by a device
+upload. The six-field writer can also retry with chunk buffers when
+full-snapshot scratch allocation fails. The returned archive has the
+same lifetime and format in each case.
+
+With host input, `hpz::compress` also uses the joint GPU writer when the
+snapshot can be staged in full and satisfies these requirements. It
+downloads the completed archive into the returned vector.

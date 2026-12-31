@@ -1,4 +1,4 @@
-"""Draw the XYZ comparison directly from the rows used for the CSV."""
+"""Draw the comparison directly from the rows used for the CSV."""
 
 import matplotlib as mpl
 
@@ -14,7 +14,7 @@ MARKERS = ("D", "o", "s")
 INK = "#172C47"
 
 
-def panels(datasets, labels, title, note):
+def panels(datasets, labels, title, note, six=False):
     width = max(6, 4.5 * len(datasets))
     height = 1.45 + 3.2 * len(labels)
     fig, axes = plt.subplots(len(labels), len(datasets), squeeze=False, sharey="row",
@@ -23,8 +23,9 @@ def panels(datasets, labels, title, note):
                         top=1-1.55/height, wspace=.10, hspace=.32)
     fig.text(.035, 1-.33/height, title, weight="bold", fontsize=15, color=INK)
     fig.text(.035, 1-.63/height, note, fontsize=9, color="#495E73")
+    labels_for_codecs = ("HPZ FAST", "XnYGZip + velocity", "GPZ + velocity") if six else CODECS
     legend = [Line2D([], [], marker=marker, color=color, label=codec)
-              for codec, color, marker in zip(CODECS, COLORS, MARKERS)]
+              for codec, color, marker in zip(labels_for_codecs, COLORS, MARKERS)]
     fig.legend(handles=legend, ncol=3, loc="center left",
                bbox_to_anchor=(.02, 1-.92/height), frameon=False)
     for ax, ds in zip(axes[0], datasets):
@@ -59,19 +60,27 @@ def plot(rows, datasets, output):
         ("kernel_encode", "Kernel compression"),
         ("kernel_decode", "Kernel decompression"),
     ]
-    quality, qa = panels(datasets, ["XYZ PSNR (dB)"], "Bitrate and reconstruction quality",
-                         "Open markers indicate a coordinate over its bound.")
+    six = "velocity_psnr_db" in rows[0]
+    quality_metrics = [("psnr_db", "Normalized PSNR (dB)"), ("position_psnr_db", "XYZ PSNR (dB)"),
+                       ("velocity_psnr_db", "Velocity PSNR (dB)")] if six else [("psnr_db", "XYZ PSNR (dB)")]
+    flags = any(row["axes_over_target"] != "none" for row in rows)
+    note = "Open markers indicate a field over its bound." if flags else "All fields met their error bounds."
+    quality, qa = panels(datasets, [name for _, name in quality_metrics],
+                         "Six-field bitrate and reconstruction quality" if six else "Bitrate and reconstruction quality",
+                         note if six else "Open markers indicate a coordinate over its bound.", six)
     rates, ra = panels(datasets, [label + " (GB/s)" for _, label in metrics],
                        "Median throughput over five runs",
-                       "Open markers indicate a bound violation. Each row has its own scale.")
+                       (note + " Each row has its own scale.") if six else
+                       "Open markers indicate a bound violation. Each row has its own scale.", six)
     for col, ds in enumerate(datasets):
-        ax = qa[0, col]
-        ax.set_xlabel("Bits per XYZ point", labelpad=8)
-        ax.xaxis.set_major_locator(MaxNLocator(6))
+        qa[-1, col].set_xlabel("Bits per particle" if six else "Bits per XYZ point", labelpad=8)
+        for panel in qa[:, col]:
+            panel.xaxis.set_major_locator(MaxNLocator(6))
         for codec, color, marker in zip(CODECS, COLORS, MARKERS):
             series = [by_key[ds, codec, t] for t in TARGETS]
             bits = [r["bits_per_point"] for r in series]
-            draw_series(ax, series, bits, "psnr_db", color, marker)
+            for (key, _), panel in zip(quality_metrics, qa[:, col]):
+                draw_series(panel, series, bits, key, color, marker)
             for (key, _), panel in zip(metrics, ra[:, col]):
                 draw_series(panel, series, range(len(TARGETS)), key + "_GB_s", color, marker)
         for panel in ra[:, col]:

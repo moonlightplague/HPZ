@@ -12,7 +12,7 @@ namespace hpz {
 
 enum class EbMode { Abs, Rel, RelMin };
 enum class Mode { High, Fast };
-enum class Entropy { Golomb, Token };
+enum class Entropy { Golomb, Token, Auto };
 
 struct Options {
     EbMode eb_mode = EbMode::Rel;
@@ -26,7 +26,15 @@ struct Options {
     bool store_order = false;
     int device = 0;
     int streams = 3;
-    Entropy entropy = Entropy::Token;
+    Entropy entropy = Entropy::Auto;
+
+    // Preserve Token for HIGH and positions-only. The default joint FAST
+    // configuration uses Golomb so it can pack directly into device memory.
+    constexpr Entropy selected_entropy() const {
+        if (entropy != Entropy::Auto)
+            return entropy;
+        return mode == Mode::Fast && !positions_only && tile == 4096 ? Entropy::Golomb : Entropy::Token;
+    }
 };
 
 struct Fields {
@@ -50,7 +58,8 @@ struct DeviceArchive {
 
 // Synchronous device input and complete, download-ready HPZ output.
 // Use one instance per concurrent caller. Storage grows on demand and is
-// reused across calls. FAST XYZ uses device packing for tile-aligned chunks.
+// reused across calls. FAST XYZ and supported joint FAST Golomb grids use
+// device packing for tile-aligned chunks.
 // Other configurations may stage the archive through host memory.
 class DeviceCompressor {
 public:

@@ -80,10 +80,13 @@ __global__ void pack_archive(TileSlots input, const TileLayout *offsets, const P
 
 } // namespace hpz::detail
 
+#include "joint_archive.cuh"
+
 namespace hpz {
 
 struct DeviceCompressor::Workspace {
     int device;
+    std::unique_ptr<detail::JointWorkspace> joint;
     detail::DeviceBuffer<uint32_t> range{12};
     detail::DeviceBuffer<detail::CrcShift> powers{detail::crc_shifts().size()};
     std::unique_ptr<detail::PositionSlots> tiles;
@@ -228,6 +231,21 @@ DeviceArchive DeviceCompressor::compress(const Fields &fields, const Options &op
     const DeviceGuard device(options.device);
     if (!workspace_ || workspace_->device != options.device)
         workspace_ = std::make_unique<Workspace>(options.device);
+    if (joint_candidate(fields, options)) {
+        auto &w = *workspace_;
+        if (!w.joint)
+            w.joint = std::make_unique<JointWorkspace>();
+        try {
+            auto result = w.joint->encode(fields, options, w.range.get(), w.output, w.powers.get());
+            if (result.data)
+                return result;
+        } catch (const CudaError &error) {
+            if (error.code != cudaErrorMemoryAllocation)
+                throw;
+            cudaGetLastError();
+        }
+        w.joint.reset();
+    }
     // A 63-bit key needs up to 63/32 words per row in the uint32 scan.
     if (!fields.n || fields.n > INT32_MAX || !options.positions_only || options.mode != Mode::Fast ||
         options.domain || options.chunk % options.tile)
